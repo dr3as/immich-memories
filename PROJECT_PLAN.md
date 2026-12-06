@@ -726,8 +726,9 @@ A feature is only complete when:
 
 ## Appendix A – Specification review (2026-12-06)
 
-Performed during project initialization. Items marked **Decision needed** require the
-project owner's input; proposed answers are given so work can proceed if accepted.
+Performed during project initialization. Owner decisions taken on 2026-12-06 are
+marked **Decided** and recorded as ADRs in docs/DECISIONS.md; remaining items are
+proposals that apply unless the owner says otherwise.
 
 ### A.1 Contradictions and ambiguities
 
@@ -746,19 +747,15 @@ project owner's input; proposed answers are given so work can proceed if accepte
    `locked` assets in search unless filtered. *Proposal:* always exclude locked
    assets — they are explicitly private.
 4. **Partner-shared photos.** Immich search includes partner assets by default.
-   **Decision needed:** include partner photos? *Proposal:* include (a spouse's phone
-   photos of the children are usually wanted), with a setting to restrict to own
-   assets later.
+   **Decided 2026-12-06 (ADR-0009):** partner photos are included.
 5. **"Earlier years" lower bound.** *Proposal:* default range is "all years" with the
    current year excluded by default, matching the December 2026 example.
 6. **Authentication model** is not specified (local password? single user?).
-   **Decision needed.** *Proposal:* single local admin user, password hash (Argon2id)
-   in SQLite, set on first run via a one-time setup token printed to the container
-   log; multi-user stays in "Future functionality".
+   **Decided 2026-12-06 (ADR-0006):** local accounts; default login `admin`/`admin`
+   which can be changed; additional users can be created.
 7. **Metadata preservation vs. privacy.** "Optional metadata preservation" could
-   re-introduce GPS data. *Proposal:* when enabled, keep only capture date and
-   orientation-neutral fields; GPS is always stripped unless a separate, explicitly
-   labelled option is enabled.
+   re-introduce GPS data. **Decided 2026-12-06 (ADR-0011):** the user chooses in
+   Settings which metadata to keep; default is to strip all metadata.
 8. **Export retention and "no unnecessary persistent image cache".** Exports are
    necessarily persistent until downloaded. *Proposal:* default retention 7 days,
    finished ZIPs only; intermediate files live in a per-job temp directory.
@@ -768,9 +765,8 @@ project owner's input; proposed answers are given so work can proceed if accepte
    duplicate detection suggest removing siblings; ignore live-photo video parts (they
    are `VIDEO` and `hidden`, so the image/timeline filters already exclude them).
 10. **Edited assets.** Immich 3.x has `isEdited` and an `edited` query parameter for
-    downloads. **Decision needed:** export the edited or the original version?
-    *Proposal:* edited version when available, since that is what the user sees in
-    Immich.
+    downloads. **Decided 2026-12-06 (ADR-0010):** the user chooses edited or
+    original; default is the edited version when one exists.
 
 ### A.2 Missing requirements
 

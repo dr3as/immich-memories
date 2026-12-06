@@ -56,7 +56,7 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 
 ## ADR-0005 – Minimum supported Immich version 3.2.0
 
-- **Status:** Proposed — **owner decision needed**
+- **Status:** Accepted (owner, 2026-12-06)
 - **Context:** The `filter` search API (with `personIds.any`, `or`, nullable
   `trashedAt`, cursor pagination) exists from v3.2.0. Older versions only have legacy
   fields where `personIds` means AND.
@@ -66,14 +66,33 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Trade-offs:** Users on older Immich must upgrade.
 - **Reconsider if:** many users report being stuck on older versions.
 
-## ADR-0006 – Single local admin account
+## ADR-0006 – Local user accounts with default admin login
 
-- **Status:** Proposed — **owner decision needed**
-- **Alternatives:** No auth (rely on proxy); OIDC; multi-user.
-- **Decision:** One local admin, Argon2id hash in SQLite, first-run setup gated by a
-  one-time token printed to the log. Optional trusted-proxy auth later, opt-in only.
-- **Security:** Meets "authentication by default" without external dependencies.
-- **Reconsider if:** multi-user profiles (future functionality) are scheduled.
+- **Status:** Accepted (owner, 2026-12-06)
+- **Alternatives considered:** single admin with one-time setup token; no auth (rely
+  on proxy); OIDC.
+- **Decision:**
+  - Authentication is required. Accounts are stored locally (Argon2id hashes in
+    SQLite).
+  - On first start a default account **`admin` / `admin`** exists. Its username and
+    password can be changed.
+  - Additional user accounts can be created (and removed) from the UI.
+- **Assumptions (change if wrong):**
+  - Two roles: *admin* (manages users and application settings) and *user* (search,
+    review, export). The default account is an admin; the last admin cannot be
+    deleted or demoted.
+  - All users share the same Immich connection, settings, exclusions and export
+    profiles. Independent per-user profiles remain "Future functionality".
+  - Users only see and download their own export jobs.
+- **Security implications:** A well-known default password is a takeover risk if the
+  UI is reachable before it is changed. Mitigations: localhost-only binding in the
+  example deployment; a persistent warning banner while the default password is in
+  use; login rate limiting; the container log warns on every start while the default
+  password is unchanged.
+- **Open follow-up for the owner:** force a password change at first login
+  (recommended).
+- **Reconsider if:** the app is commonly exposed beyond localhost, or OIDC is
+  requested.
 
 ## ADR-0007 – Database migrations
 
@@ -82,6 +101,37 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   `sqlite3` and `PRAGMA user_version`.
 - **Leaning:** the tiny runner — standard library only, the schema is small. To be
   decided in issue #7.
+
+## ADR-0009 – Include partner-shared photos
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Context:** Immich search returns the key owner's assets and assets shared with
+  them by partners.
+- **Decision:** Partner photos are included in discovery. No extra filter is applied.
+- **Rationale:** Family photos are often taken on a partner's phone.
+- **Trade-offs:** Exclusions and duplicates must handle assets owned by another
+  Immich user (keyed by asset ID, which is globally unique).
+
+## ADR-0010 – Edited or original version is user-selectable
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** The user chooses whether exports use the edited version (Immich
+  `edited=true`) or the original. Default: edited when an edit exists, since that is
+  what Immich shows.
+- **Placement:** an option on the export profile, overridable per export
+  (implementation detail, to be confirmed in #14/#15).
+
+## ADR-0011 – Metadata preservation chosen in Settings
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** A Settings page lets the user choose which metadata to keep in
+  exported JPEGs. Default: strip all metadata. Choices are per category, at least:
+  capture date/time, camera information, GPS location. GPS is shown with a clear
+  privacy warning.
+- **Security implications:** Default protects location privacy; keeping GPS is an
+  explicit, informed choice.
+- **Note:** Replaces the per-profile "metadata preservation preference" in
+  PROJECT_PLAN §5 with a global setting.
 
 ## ADR-0008 – Tooling: uv, Ruff, Mypy (strict), Bandit, pip-audit
 

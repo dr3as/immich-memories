@@ -46,7 +46,8 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Session fixation / theft | New session ID on login, `HttpOnly`, `Secure` (when HTTPS), `SameSite=Strict`, idle + absolute timeout, server-side session store |
 | CSRF | Synchronizer token on all state-changing requests (HTMX sends header), `SameSite=Strict`, Origin check |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
-| First-run takeover | Setup requires one-time token printed to container log; setup route disabled after first admin is created |
+| Default credentials (`admin`/`admin`, ADR-0006) | Localhost-only binding by default; persistent UI banner and startup log warning while the default password is unchanged; login rate limiting; (recommended, pending owner) forced change at first login |
+| Privilege escalation between users | Role check on user management and settings routes; users can only access their own export jobs; last admin cannot be removed |
 
 ### 4.2 API credentials
 
@@ -116,7 +117,9 @@ tmpfs `/tmp`, single writable volume `/data`, CPU/memory/PID limits, published o
 
 ## 5. Abuse scenarios
 
-1. *A guest on the Wi-Fi opens the app.* → Login required; no default password.
+1. *A guest on the Wi-Fi opens the app.* → Login required. If the default
+   `admin`/`admin` password is still unchanged **and** the app is exposed beyond
+   localhost, the guest gets in — hence the warnings and recommended forced change.
 2. *The UI is port-forwarded to the internet.* → Rate-limited login, secure cookies;
    documentation strongly recommends VPN or an authenticating reverse proxy.
 3. *A crafted HEIC in a shared album crashes or exploits the decoder.* → Limits +
@@ -135,7 +138,8 @@ tmpfs `/tmp`, single writable volume `/data`, CPU/memory/PID limits, published o
 - DNS rebinding/spoofing against plain-HTTP Immich cannot be fully prevented without
   pinning an IP address (possible future option).
 - Native decoder vulnerabilities between disclosure and patch.
-- Anyone with the admin password can export the whole selection; there is no
-  per-person authorization in the single-user model.
+- Every user can see all photos the Immich key can see; there is no per-person
+  authorization between users of this app.
+- Default credentials until changed (ADR-0006).
 - An Immich API key with more permissions than needed: the app warns but cannot
   enforce Immich-side scoping.

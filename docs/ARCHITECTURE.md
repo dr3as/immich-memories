@@ -29,7 +29,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Configuration | `app/config.py` | Environment + Docker secrets, validation, secret handling (**implemented**) |
 | App factory | `app/main.py` | FastAPI app, security headers, health check (**implemented**) |
 | Web UI | `app/templates/`, `app/static/`, `app/api/` | Server-rendered pages and HTMX fragments; all assets self-hosted |
-| Auth | `app/core/auth.py` | Local admin login, sessions, CSRF, login rate limiting (ADR-0006) |
+| Auth | `app/core/auth.py` | Local user accounts (admin/user roles), sessions, CSRF, login rate limiting (ADR-0006) |
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | Discovery | `app/services/search.py` | Build month/year/person queries, paginate, local-month filtering, dedup by ID |
 | Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
@@ -66,7 +66,7 @@ Modules are created when they get real code (no empty placeholders).
 | `export_profile` | name, width, height, quality, resize mode, background, max photos, random order, keep metadata |
 | `export_job` | `id` (UUID), status, created/finished, counts, size, expiry, error summary |
 | `asset_hash` | `instance_id`, `asset_id`, `checksum`, `phash` |
-| `user` | single admin, password hash (Argon2id) |
+| `user` | username, password hash (Argon2id), role (admin/user), `must_change_password` flag |
 
 ## Technology choices vs. specification
 

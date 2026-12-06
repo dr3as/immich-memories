@@ -38,7 +38,7 @@ The project is distributed as a Docker container named `immich-memories`
 described in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); an example deployment
 is in [compose.yaml](compose.yaml).
 
-Requires Immich **3.2.0 or newer** (proposed, see [docs/IMMICH_API.md](docs/IMMICH_API.md)).
+Requires Immich **3.2.0 or newer** (see [docs/IMMICH_API.md](docs/IMMICH_API.md)).
 
 ## Documentation
 

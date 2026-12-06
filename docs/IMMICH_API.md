@@ -16,7 +16,7 @@ Official references: <https://api.immich.app/> and
 | ≤ 3.1.x | not available | Only legacy top-level fields. Legacy `personIds` means **all** listed people must be present (AND). |
 | 3.2.0 – 3.4.2 | available | Legacy top-level fields marked `deprecated`. `filter.personIds.any` gives native OR. Cursor pagination via `cursor` / `nextCursor`. |
 
-**Proposal (ADR-0005, decision needed):** support Immich **≥ 3.2.0** only and use
+**Decision (ADR-0005, accepted):** support Immich **≥ 3.2.0** only and use
 the `filter` API exclusively. Supporting older versions would require a second
 search implementation with one request per person.
 
@@ -99,7 +99,7 @@ default exclusions apart from other users' locked assets:
 | Not archived / hidden / locked | `visibility.eq = timeline` | archive, hidden **and the user's own locked assets** are returned |
 | Not trashed | `trashedAt.eq = null` | trashed assets are returned |
 | At least one person (OR) | `personIds.any` | – (`all` = AND, `none` = exclude) |
-| Partner photos | not filterable here | own **and partner** assets are returned (open decision, PROJECT_PLAN A.1.4) |
+| Partner photos | not filterable here | own **and partner** assets are returned — wanted (ADR-0009) |
 
 ### Month and timezone handling
 
@@ -135,7 +135,7 @@ offered by default.
 - `GET /api/assets/{id}/thumbnail?size=thumbnail|preview|fullsize` for the gallery
   (proxied through the backend, never fetched by the browser directly).
 - `GET /api/assets/{id}/original` for export input. Whether to request the edited
-  version (`edited=true`) is an open decision (PROJECT_PLAN A.1.10).
+  version (`edited=true`) is the user's choice, default edited (ADR-0010).
 - Asset IDs are validated as UUIDs before they are placed in a path.
 
 ## Known pitfalls

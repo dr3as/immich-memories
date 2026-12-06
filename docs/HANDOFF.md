@@ -59,15 +59,22 @@ Trivy + SBOM).
 - Plain-HTTP Immich on a LAN is allowed (with a warning planned); residual risk
   documented in the threat model.
 
-## Decisions awaiting the owner
+## Owner decisions (2026-12-06)
+
+| Decision | Record |
+|---|---|
+| Minimum Immich version 3.2.0 | ADR-0005 (accepted) |
+| Local accounts, default `admin`/`admin` (changeable), users can be created | ADR-0006 (accepted) |
+| Partner-shared photos included | ADR-0009 |
+| User chooses edited or original (default edited) | ADR-0010 |
+| User chooses which metadata to keep in Settings (default none) | ADR-0011 |
+
+## Still open
 
 | Item | Where |
 |---|---|
-| Minimum Immich version 3.2.0 | ADR-0005 |
-| Single local admin account | ADR-0006 (blocks #6) |
-| Include partner-shared photos? | PROJECT_PLAN A.1.4 |
-| Export edited or original version? | PROJECT_PLAN A.1.10 |
-| Metadata preservation scope (GPS) | PROJECT_PLAN A.1.7 |
+| Force password change at first login? (recommended) | ADR-0006 |
+| Assumed roles/shared data model for users | ADR-0006 "Assumptions" |
 | Alembic vs. minimal migration runner | ADR-0007 (decide in #7) |
 | Accept ADR-0001…0004, 0008 | DECISIONS.md |
 
@@ -76,7 +83,7 @@ Trivy + SBOM).
 1. **Codex:** review PR #25 (especially `docs/IMMICH_API.md`, the threat model and
    workflow pinning) and comment; do not merge.
 2. After merge: **#4 Read-only Immich API client** on `feat/4-immich-client`, followed
-   by #7 and #5. #6 once ADR-0006 is decided.
+   by #7, #5 and #6.
 
 ## Files currently being modified
 
