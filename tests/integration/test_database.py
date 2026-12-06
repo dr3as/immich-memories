@@ -1,4 +1,5 @@
 import os
+import shutil
 import sqlite3
 import stat
 from contextlib import closing
@@ -13,13 +14,21 @@ from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy.exc import IntegrityError, OperationalError
 
+from app import database as database_package
 from app.database import (
     DatabaseStartupError,
     create_database_engine,
     initialize_database,
     migration_config,
 )
-from app.database.schema import exclusions, export_jobs, instance, settings, users
+from app.database.schema import (
+    exclusions,
+    export_jobs,
+    instance,
+    normalize_username,
+    settings,
+    users,
+)
 
 _FIXTURE_HASH = "synthetic-hash"
 _FILENAME = "immich-memories.db"
@@ -88,25 +97,29 @@ def test_constraints_and_storage_types(tmp_path: Path) -> None:
     try:
         with engine.begin() as db:
             db.execute(
-                users.insert().values(username="Fïxture", password_hash=_FIXTURE_HASH, role="admin")
+                users.insert().values(
+                    username="Fixture",
+                    username_key=normalize_username("Fixture"),
+                    password_hash=_FIXTURE_HASH,
+                    role="admin",
+                )
             )
             with pytest.raises(IntegrityError):
                 db.execute(
                     users.insert().values(
-                        username="fÏXTURE", password_hash=_FIXTURE_HASH, role="user"
-                    )
-                )
-            with pytest.raises(IntegrityError):
-                db.execute(
-                    users.insert().values(
-                        username="other", password_hash=_FIXTURE_HASH, role="owner"
+                        username="other",
+                        username_key="other",
+                        password_hash=_FIXTURE_HASH,
+                        role="owner",
                     )
                 )
             db.execute(instance.insert().values(id=1, immich_user_id=_ID))
             with pytest.raises(IntegrityError):
                 db.execute(instance.insert().values(id=2, immich_user_id=_ID))
-            db.execute(settings.insert().values(id=1))
+            with pytest.raises(IntegrityError, match="ck_settings_singleton"):
+                db.execute(settings.insert().values(id=2))
             preferences = db.execute(sa.select(settings)).mappings().one()
+            assert preferences["id"] == 1
             assert preferences["prefer_edited"] is True
             assert all(
                 preferences[key] is False
@@ -196,4 +209,119 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
             "0001_initial",
+        )
+
+
+@pytest.mark.parametrize("duplicate", ["fixture", "\uff26ixture"])
+def test_normalized_username_keys_are_unique(tmp_path: Path, duplicate: str) -> None:
+    initialize_database(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                users.insert().values(
+                    username="Fixture",
+                    username_key=normalize_username("Fixture"),
+                    password_hash=_FIXTURE_HASH,
+                    role="user",
+                )
+            )
+            with pytest.raises(IntegrityError, match=r"users\.username_key"):
+                db.execute(
+                    users.insert().values(
+                        username=duplicate,
+                        username_key=normalize_username(duplicate),
+                        password_hash=_FIXTURE_HASH,
+                        role="user",
+                    )
+                )
+            assert db.execute(sa.select(users.c.username, users.c.username_key)).one() == (
+                "Fixture",
+                "fixture",
+            )
+    finally:
+        engine.dispose()
+
+
+def test_sqlite_maintenance_needs_no_application_hooks(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    with closing(sqlite3.connect(tmp_path / _FILENAME)) as db:
+        db.execute(
+            "INSERT INTO users (username, username_key, password_hash, role) VALUES (?, ?, ?, ?)",
+            ("Fixture", normalize_username("Fixture"), _FIXTURE_HASH, "user"),
+        )
+        db.commit()
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        db.execute("VACUUM")
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_startup_logs_only_the_exception_class(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    original_error = PermissionError(13, "sensitive fixture diagnostic", str(tmp_path / _FILENAME))
+
+    def fail_open(path: Path, flags: int) -> int:
+        raise original_error
+
+    monkeypatch.setattr(database_package, "_open_regular", fail_open)
+    with pytest.raises(DatabaseStartupError, match="IMMICH_MEMORIES_DATA_DIR") as caught:
+        initialize_database(tmp_path)
+    assert caught.value.__context__ is None
+    assert caplog.messages == ["SQLite initialization failed (PermissionError)"]
+    assert caplog.records[0].levelname == "ERROR"
+    assert caplog.records[0].exc_info is None
+    assert str(tmp_path) not in caplog.text
+
+
+def test_pending_migrations_roll_back_together(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    initialize_database(data)
+    migrations = tmp_path / "migrations"
+    shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
+    monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
+    versions = migrations / "versions"
+    (versions / "r0002_fixture.py").write_text(
+        """import sqlalchemy as sa
+from alembic import op
+
+revision = "0002_fixture"
+down_revision = "0001_initial"
+
+def upgrade():
+    op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
+    settings = sa.table("settings", sa.column("keep_camera", sa.Boolean))
+    op.execute(settings.update().values(keep_camera=True))
+"""
+    )
+    (versions / "r0003_fixture.py").write_text(
+        """import sqlalchemy as sa
+from alembic import op
+
+revision = "0003_fixture"
+down_revision = "0002_fixture"
+
+def upgrade():
+    op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
+    op.create_table("settings", sa.Column("id", sa.Integer, primary_key=True))
+"""
+    )
+
+    with pytest.raises(DatabaseStartupError, match="IMMICH_MEMORIES_DATA_DIR"):
+        initialize_database(data)
+
+    with closing(sqlite3.connect(data / _FILENAME)) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0001_initial",)
+        ]
+        assert db.execute("SELECT keep_camera FROM settings WHERE id = ?", (1,)).fetchone() == (0,)
+        assert (
+            db.execute(
+                "SELECT name FROM sqlite_schema WHERE name IN (?, ?)",
+                ("fixture_first", "fixture_second"),
+            ).fetchall()
+            == []
         )

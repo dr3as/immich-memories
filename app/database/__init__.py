@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import re
 import sqlite3
@@ -19,6 +20,8 @@ from alembic.util import CommandError
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.engine import URL, Connection
 from sqlalchemy.exc import SQLAlchemyError
+
+_logger = logging.getLogger(__name__)
 
 _FILENAME = "immich-memories.db"
 _DATA_SETTING = "IMMICH_MEMORIES_DATA_DIR"
@@ -54,13 +57,7 @@ def _sidecars(database: Path, *, fix_mode: bool) -> None:
             os.close(fd)
 
 
-def _compare_usernames(left: str, right: str) -> int:
-    left, right = left.casefold(), right.casefold()
-    return (left > right) - (left < right)
-
-
 def _configure_connection(dbapi_connection: sqlite3.Connection, _: object) -> None:
-    dbapi_connection.create_collation("UNICODE_NOCASE", _compare_usernames)
     with closing(dbapi_connection.cursor()) as cursor:
         cursor.execute("PRAGMA busy_timeout=5000")
         cursor.execute("PRAGMA foreign_keys=ON")
@@ -199,8 +196,8 @@ def initialize_database(data_dir: Path) -> None:
             _migrate(data_dir, database, fd)
         finally:
             os.close(fd)
-    except (OSError, sqlite3.Error, SQLAlchemyError, CommandError):
-        pass
+    except (OSError, sqlite3.Error, SQLAlchemyError, CommandError) as exc:
+        _logger.error("SQLite initialization failed (%s)", type(exc).__name__)
     else:
         return
     raise DatabaseStartupError(

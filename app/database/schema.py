@@ -1,6 +1,7 @@
 """SQLAlchemy Core schema for application-owned data."""
 
 from datetime import UTC, datetime
+from unicodedata import normalize
 from uuid import UUID
 
 import sqlalchemy as sa
@@ -38,13 +39,20 @@ class CanonicalUUID(TypeDecorator[UUID]):
         return None if value is None else UUID(value)
 
 
+def normalize_username(username: str) -> str:
+    """Compute the lookup key when writing or looking up a display username."""
+
+    return normalize("NFKC", username).casefold()
+
+
 metadata = sa.MetaData()
 
 users = sa.Table(
     "users",
     metadata,
     sa.Column("id", sa.Integer, primary_key=True),
-    sa.Column("username", sa.String(collation="UNICODE_NOCASE"), nullable=False),
+    sa.Column("username", sa.String, nullable=False),
+    sa.Column("username_key", sa.String, nullable=False),
     sa.Column("password_hash", sa.String, nullable=False),
     sa.Column("role", sa.String, nullable=False),
     sa.Column("must_change_password", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -54,7 +62,7 @@ users = sa.Table(
     sa.Column(
         "updated_at", UTCDateTime(), nullable=False, server_default=sa.func.current_timestamp()
     ),
-    sa.UniqueConstraint("username", name="uq_users_username"),
+    sa.UniqueConstraint("username_key", name="uq_users_username_key"),
     sa.CheckConstraint("length(trim(username)) > 0", name="ck_users_name_present"),
     sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),
     sa.CheckConstraint("must_change_password IN (0, 1)", name="ck_users_must_change_password"),

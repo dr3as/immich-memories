@@ -11,7 +11,8 @@ def upgrade() -> None:
     op.create_table(
         "users",
         sa.Column("id", sa.Integer, primary_key=True),
-        sa.Column("username", sa.String(collation="UNICODE_NOCASE"), nullable=False),
+        sa.Column("username", sa.String, nullable=False),
+        sa.Column("username_key", sa.String, nullable=False),
         sa.Column("password_hash", sa.String, nullable=False),
         sa.Column("role", sa.String, nullable=False),
         sa.Column("must_change_password", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -21,7 +22,7 @@ def upgrade() -> None:
         sa.Column(
             "updated_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
         ),
-        sa.UniqueConstraint("username", name="uq_users_username"),
+        sa.UniqueConstraint("username_key", name="uq_users_username_key"),
         sa.CheckConstraint("length(trim(username)) > 0", name="ck_users_name_present"),
         sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),
         sa.CheckConstraint("must_change_password IN (0, 1)", name="ck_users_must_change_password"),
@@ -33,7 +34,7 @@ def upgrade() -> None:
         sa.Column("last_seen_version", sa.String),
         sa.CheckConstraint("id = 1", name="ck_instance_singleton"),
     )
-    op.create_table(
+    settings = op.create_table(
         "settings",
         sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
         sa.Column("keep_capture_datetime", sa.Boolean, nullable=False, server_default=sa.false()),
@@ -47,6 +48,7 @@ def upgrade() -> None:
             name="ck_settings_boolean_flags",
         ),
     )
+    op.bulk_insert(settings, [{"id": 1}])
     op.create_table(
         "exclusions",
         sa.Column("asset_id", sa.String(36), primary_key=True),
