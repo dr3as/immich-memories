@@ -10,20 +10,33 @@ No secrets or private user information.
 - **Active milestone:** v0.1.0 – Foundation
 - **Current branch:** `chore/project-foundation`
 - **Pull request:** #25 "Project foundation: docs, dev environment, CI and backlog"
-  (open, awaiting review by Codex and the owner; not merged)
+  (open; reviewed by Codex, review findings addressed; awaiting re-review and owner
+  merge)
 - **Related issues:** closes #1, #2; partially addresses #3 and #18
 
 ## Recently completed
 
-- Specification review → PROJECT_PLAN.md Appendix A.
-- Immich API verified against the v3.4.2 OpenAPI spec and server source (not a live
-  server) → `docs/IMMICH_API.md`.
-- Documentation set: architecture, threat model, decisions (ADR-0001…0008), roadmap,
-  configuration, development, AGENTS.md / CLAUDE.md, SECURITY.md, CONTRIBUTING.md.
-- Minimal app: `app/config.py` (validated settings, Docker secrets),
-  `app/main.py` (security headers, `/healthz`, API docs disabled).
-- Dockerfile, compose.yaml, CI + security workflows, Dependabot, templates.
-- Labels, six milestones and issues #1–#24 created on GitHub.
+- Initial foundation (docs, minimal app, container, CI, issues #1–#24).
+- Owner decisions recorded (ADR-0005, 0006 incl. forced password change, 0009,
+  0010, 0011).
+- Codex review of PR #25 (11 findings) addressed:
+  1. `featureLevel` documented as version-dependent (absent in 3.2.x–3.3.x).
+  2. Locked-asset behaviour corrected (`applyLockedVisibilityPolicy`).
+  3. Partner search constraints documented (timeline-enabled partners, face match).
+  4. Gallery uses `thumbnail`/`preview` only; `fullsize` may redirect.
+  5. First login local only; password-change-only first session (ADR-0006, #6).
+  6. Settings validated at app creation (`create_app` → `load_settings`); uvicorn
+     runs with `--factory`; Compose smoke test with a synthetic secret in CI.
+  7. `load_settings()` raises a sanitized, unchained `ConfigError`; bounded,
+     regular-file-only, UTF-8 secret reads.
+  8. URL port/userinfo/control-character validation; same key rules for env and
+     file.
+  9. ADR-0011 applied to PROJECT_PLAN §5, architecture and threat model; export
+     jobs snapshot settings.
+  10. Trivy advisory report including unfixed HIGH/CRITICAL (job summary +
+      artifact); publishing marked as planned.
+  11. API contract details (`assets.items`/`nextCursor`, optional fields, v4 UUIDs,
+      year+month check, public routes without key).
 
 ## Tests actually executed (locally, Raspberry Pi 5 / arm64, Python 3.13.5)
 
@@ -32,20 +45,18 @@ No secrets or private user information.
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | All files formatted |
 | `uv run mypy` | Success: no issues (strict) |
-| `uv run pytest` | 26 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
+| `uv run pytest` | 49 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
 | `uv run bandit -r app` | No issues |
 | `uv run pip-audit --strict` | No known vulnerabilities |
 
-**Not executed locally:** Docker build, container smoke test, Gitleaks and Trivy
-(Docker is not installed on the dev machine). They run in CI on PR #25. The first
-CI run failed Trivy on 7 fixable HIGH Debian CVEs (openssl, zstd) in the pinned
-base image, plus 5 HIGH in pip's vendored libraries; fixed by `apt-get upgrade`
-and removing pip from the runtime stage. After the fixes all five CI checks pass
-(lint/types/tests, Docker build + smoke test, Gitleaks, pip-audit + Bandit,
-Trivy + SBOM).
+Docker, Compose, Gitleaks and Trivy run only in CI (Docker is not installed on the
+dev machine). See the checks on PR #25 for their current status.
 
 ## Known failures / warnings
 
+- In Codex's sandbox, `tests/unit/test_main.py` hung in Starlette's `TestClient`
+  (AnyIO blocking portal). It passes locally and in CI; cause not established,
+  likely sandbox-specific. Re-check if it reproduces elsewhere.
 - `opentelemetry-api` is a runtime dependency of FastAPI 0.165. It is inert without
   an SDK; a security test guards against telemetry backends being installed.
 - Starlette warns that using `httpx` with `starlette.testclient` is deprecated.
@@ -54,7 +65,8 @@ Trivy + SBOM).
 ## Outstanding security concerns
 
 - Authentication (#6) does not exist yet. The app currently exposes only `/healthz`,
-  but **no photo-related route may be added before #6 is merged**.
+  and **no photo-related route may be added before #6 is merged**, including the
+  password-change-only first session.
 - `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` is parsed but not used until the client (#4).
 - Plain-HTTP Immich on a LAN is allowed (with a warning planned); residual risk
   documented in the threat model.
@@ -63,8 +75,8 @@ Trivy + SBOM).
 
 | Decision | Record |
 |---|---|
-| Minimum Immich version 3.2.0 | ADR-0005 (accepted) |
-| Local accounts, default `admin`/`admin` (changeable), users can be created | ADR-0006 (accepted) |
+| Minimum Immich version 3.2.0 | ADR-0005 |
+| Local accounts, default `admin`/`admin`, forced password change at first login, users can be created | ADR-0006 |
 | Partner-shared photos included | ADR-0009 |
 | User chooses edited or original (default edited) | ADR-0010 |
 | User chooses which metadata to keep in Settings (default none) | ADR-0011 |
@@ -73,18 +85,17 @@ Trivy + SBOM).
 
 | Item | Where |
 |---|---|
-| Force password change at first login? (recommended) | ADR-0006 |
 | Assumed roles/shared data model for users | ADR-0006 "Assumptions" |
 | Alembic vs. minimal migration runner | ADR-0007 (decide in #7) |
 | Accept ADR-0001…0004, 0008 | DECISIONS.md |
 
 ## Recommended next task
 
-1. **Codex:** review PR #25 (especially `docs/IMMICH_API.md`, the threat model and
-   workflow pinning) and comment; do not merge.
-2. After merge: **#4 Read-only Immich API client** on `feat/4-immich-client`, followed
-   by #7, #5 and #6.
+1. **Codex:** re-review PR #25 against your earlier findings; do not merge.
+2. After merge: **#4 Read-only Immich API client** on `feat/4-immich-client`
+   (include a v3.2.0 version fixture without `featureLevel`), followed by #7, #5
+   and #6.
 
 ## Files currently being modified
 
-None after PR #25 is opened.
+None after the review fixes are pushed.

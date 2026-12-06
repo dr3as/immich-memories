@@ -61,10 +61,10 @@ Modules are created when they get real code (no empty placeholders).
 | Table | Key columns |
 |---|---|
 | `instance` | `id`, `immich_url`, `immich_user_id` (identity used for exclusions) |
-| `settings` | `key`, `value` (non-secret preferences only) |
+| `settings` | `key`, `value` (non-secret preferences only, including metadata preservation categories, ADR-0011) |
 | `exclusion` | `instance_id`, `asset_id`, `created_at`, optional `note` |
-| `export_profile` | name, width, height, quality, resize mode, background, max photos, random order, keep metadata |
-| `export_job` | `id` (UUID), status, created/finished, counts, size, expiry, error summary |
+| `export_profile` | name, width, height, quality, resize mode, background, max photos, random order, edited/original (ADR-0010) |
+| `export_job` | `id` (UUID), owner user, status, created/finished, counts, size, expiry, error summary, **snapshot** of profile and metadata settings used (so later settings changes do not affect a running or finished export) |
 | `asset_hash` | `instance_id`, `asset_id`, `checksum`, `phash` |
 | `user` | username, password hash (Argon2id), role (admin/user), `must_change_password` flag |
 

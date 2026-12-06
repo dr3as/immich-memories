@@ -178,7 +178,7 @@ Image processing must support:
 - Conversion to sRGB.
 - Baseline JPEG encoding.
 - Metadata removal by default.
-- Optional metadata preservation.
+- Optional metadata preservation per category (capture date/time, camera, GPS), chosen globally in Settings (ADR-0011).
 - Safe handling of transparency.
 - Configurable maximum image dimensions.
 - Configurable resource limits.
@@ -209,7 +209,9 @@ Each profile should contain:
 - Background color where applicable.
 - Maximum number of photos.
 - Randomized file ordering preference.
-- Metadata preservation preference.
+- Edited or original version, default edited (ADR-0010).
+
+Metadata preservation is a global setting, not part of the profile (ADR-0011).
 
 Provide sensible example profiles for common resolutions:
 
@@ -261,6 +263,7 @@ Persist application-owned settings locally, including:
 - Gallery preferences.
 - Permanent exclusions.
 - Theme preference.
+- Metadata preservation per category; default strip all, GPS behind an explicit privacy warning (ADR-0011).
 - Export retention period.
 - Configured resource limits.
 
@@ -743,16 +746,20 @@ proposals that apply unless the owner says otherwise.
    (`visibility = hidden`, e.g. live-photo video parts) and hidden *people*.
    *Proposal:* exclude assets whose visibility is not `timeline`; list hidden people
    only if the user asks to show them.
-3. **Locked folder.** Not mentioned in the spec. Immich returns the owner's own
-   `locked` assets in search unless filtered. *Proposal:* always exclude locked
-   assets — they are explicitly private.
+3. **Locked folder.** Not mentioned in the spec. Immich excludes locked assets from
+   search for non-elevated sessions, and API-key requests are never elevated, so
+   they cannot appear. The explicit `visibility = timeline` filter keeps it that way
+   and also excludes archived and hidden assets.
 4. **Partner-shared photos.** Immich search includes partner assets by default.
-   **Decided 2026-12-06 (ADR-0009):** partner photos are included.
+   **Decided 2026-12-06 (ADR-0009):** partner photos are included. Only partners
+   shown in the key owner's timeline are searched, and a partner photo only matches
+   if its face is linked to a selected person (see docs/IMMICH_API.md).
 5. **"Earlier years" lower bound.** *Proposal:* default range is "all years" with the
    current year excluded by default, matching the December 2026 example.
 6. **Authentication model** is not specified (local password? single user?).
    **Decided 2026-12-06 (ADR-0006):** local accounts; default login `admin`/`admin`
-   which can be changed; additional users can be created.
+   which can be changed; additional users can be created; the password must be
+   changed at first login before anything else is accessible.
 7. **Metadata preservation vs. privacy.** "Optional metadata preservation" could
    re-introduce GPS data. **Decided 2026-12-06 (ADR-0011):** the user chooses in
    Settings which metadata to keep; default is to strip all metadata.

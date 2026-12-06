@@ -1,41 +1,49 @@
 # Immich API integration
 
-Status: **verified against the published OpenAPI specification and server source code
-of Immich v3.4.2** (`open-api/immich-openapi-specs.json` and
-`server/src/utils/database.ts` at tag `v3.4.2`, read on 2026-12-06).
+Status: **verified against the published OpenAPI specifications and server source code
+of Immich v3.2.0, v3.3.0, v3.4.0 and v3.4.2** (`open-api/immich-openapi-specs.json`,
+`server/src/utils/database.ts`, `server/src/utils/search-filter.ts` and
+`server/src/services/search.service.ts`, read on 2026-12-06; findings
+cross-checked in the review of PR #25).
 **Not yet verified against a running Immich server.** Live verification is tracked in
-the issue "Document supported Immich versions".
+#22.
 
 Official references: <https://api.immich.app/> and
 <https://github.com/immich-app/immich>.
 
 ## Version compatibility
 
-| Immich version | `/search/metadata` `filter` object | Notes |
-|---|---|---|
-| ≤ 3.1.x | not available | Only legacy top-level fields. Legacy `personIds` means **all** listed people must be present (AND). |
-| 3.2.0 – 3.4.2 | available | Legacy top-level fields marked `deprecated`. `filter.personIds.any` gives native OR. Cursor pagination via `cursor` / `nextCursor`. |
+| Immich version | `/search/metadata` `filter` object | `ServerVersionResponseDto` | Notes |
+|---|---|---|---|
+| ≤ 3.1.x | not available | – | Unsupported. Legacy `personIds` means **all** listed people (AND). |
+| 3.2.0 – 3.3.x | available | `major`, `minor`, `patch`, `prerelease` | Legacy top-level search fields `deprecated`. |
+| 3.4.0 – 3.4.2 | available | adds required `featureLevel` | |
 
 **Decision (ADR-0005, accepted):** support Immich **≥ 3.2.0** only and use
-the `filter` API exclusively. Supporting older versions would require a second
-search implementation with one request per person.
+the `filter` API exclusively.
 
-Version detection: `GET /api/server/version` (no authentication) returns
-`major`, `minor`, `patch`, `prerelease` and `featureLevel`. The application refuses to
+Version detection: `GET /api/server/version` (no authentication). `featureLevel` is
+**version-dependent**: the response model must treat it as optional, and the
+contract tests (#4) need a v3.2.0 fixture without it. The application refuses to
 search against an unsupported version and says so in the connection test.
 
 ## Authentication
 
-- Header `x-api-key: <key>` on every request.
+- `GET /api/server/ping` and `GET /api/server/version` are public and are called
+  **without** the key.
+- Every other request carries the header `x-api-key: <key>`.
 - The key is created by the user in Immich (*Account settings → API keys*) with only
   the permissions listed below.
 - The key never leaves the backend (see `docs/THREAT_MODEL.md`).
+- API-key authentication never has an elevated session, which matters for locked
+  assets (see below).
 
 ## Operation allowlist
 
 The Immich client may call **only** the operations below. Anything else is rejected
 inside the client before a request is made. The allowlist is keyed by
 `(method, path template)`, not by HTTP method, because search is a read-only `POST`.
+Redirects are never followed.
 
 | Purpose | Method and path | operationId | Required permission | Auth |
 |---|---|---|---|---|
@@ -47,8 +55,8 @@ inside the client before a request is made. The allowlist is keyed by
 | Person thumbnail | `GET /api/people/{id}/thumbnail` | `getPersonThumbnail` | `person.read` | key |
 | Metadata search | `POST /api/search/metadata` | `searchAssets` | `asset.read` | key |
 | Asset details | `GET /api/assets/{id}` | `getAssetInfo` | `asset.read` | key |
-| Thumbnail / preview | `GET /api/assets/{id}/thumbnail` | `viewAsset` | `asset.view` | key |
-| Original download | `GET /api/assets/{id}/original` | `downloadAsset` | `asset.download` | key |
+| Gallery thumbnail / preview | `GET /api/assets/{id}/thumbnail?size=thumbnail\|preview` | `viewAsset` | `asset.view` | key |
+| Original or edited download | `GET /api/assets/{id}/original` | `downloadAsset` | `asset.download` | key |
 
 **Minimum API key permissions:** `user.read`, `person.read`, `asset.read`,
 `asset.view`, `asset.download`. No admin permissions. Do **not** use a key with the
@@ -63,7 +71,7 @@ requests.
 ### Request
 
 One request per search (plus pagination), using `filter.or` to express the
-"same month across many years" condition:
+"same month across many years" condition. Example with synthetic v4 UUIDs:
 
 ```json
 POST /api/search/metadata
@@ -76,7 +84,7 @@ POST /api/search/metadata
     "type": { "eq": "IMAGE" },
     "visibility": { "eq": "timeline" },
     "trashedAt": { "eq": null },
-    "personIds": { "any": ["<person-uuid-1>", "<person-uuid-2>"] },
+    "personIds": { "any": ["3f2b8c1e-5d4a-4b7e-9c2f-1a6d8e0b4c71", "a9e04d6b-2c3f-4e18-8b5a-7d1c9f3e2a60"] },
     "or": [
       { "takenAt": { "gte": "2025-11-30T10:00:00.000Z", "lt": "2026-01-01T14:00:00.000Z" } },
       { "takenAt": { "gte": "2024-11-30T10:00:00.000Z", "lt": "2025-01-01T14:00:00.000Z" } }
@@ -85,29 +93,45 @@ POST /api/search/metadata
 }
 ```
 
-Follow-up pages send the same body plus `"cursor": "<nextCursor>"` until
-`nextCursor` is null. `size` is 1–1000 (default 250).
+The response is `SearchResponseDto`; assets are in `assets.items` and the next page
+token in `assets.nextCursor`. Follow-up pages send the same body plus
+`"cursor": "<assets.nextCursor>"` until `nextCursor` is null or absent. `size` is
+1–1000 (default 250).
 
 ### Why each filter is set explicitly
 
-Verified in `searchAssetBuilder` (v3.4.2). The `filter`-based search applies **no**
-default exclusions apart from other users' locked assets:
+Verified in `searchAssetBuilder` and `applyLockedVisibilityPolicy` (v3.2.0 and
+v3.4.2):
 
-| Requirement | Filter | Default if omitted |
+| Requirement | Filter | Behaviour if omitted |
 |---|---|---|
 | Images only | `type.eq = IMAGE` | all types, including videos |
-| Not archived / hidden / locked | `visibility.eq = timeline` | archive, hidden **and the user's own locked assets** are returned |
+| Not archived / hidden | `visibility.eq = timeline` | archived and hidden assets are returned |
+| Not locked | (covered by `visibility.eq = timeline`) | the service adds `visibility != locked` for non-elevated sessions (always the case for API keys); a filter that could match `locked` is rejected with 401 |
 | Not trashed | `trashedAt.eq = null` | trashed assets are returned |
 | At least one person (OR) | `personIds.any` | – (`all` = AND, `none` = exclude) |
-| Partner photos | not filterable here | own **and partner** assets are returned — wanted (ADR-0009) |
+
+### Partner photos (ADR-0009)
+
+Search covers the key owner's assets plus assets of partners that **the key owner
+has enabled in their timeline** (`timelineEnabled: true` in `search.service.ts`).
+Partners not shown in the timeline are not searched.
+
+The person filter matches through **visible faces assigned to the selected person
+group** (`asset_face.personGroupId`). A partner's photo therefore only matches if
+its face is linked to a person the key owner selected (for example a shared person).
+How this behaves in practice must be confirmed with fixtures in #9 and live in #22.
 
 ### Month and timezone handling
 
-- `takenAt` is compared with `asset.fileCreatedAt` (UTC instant).
+- `takenAt` is compared with `asset.fileCreatedAt` (UTC instant); `trashedAt` maps
+  to `asset.deletedAt`.
 - `localDateTime` is the capture wall-clock time from EXIF, stored as if it were UTC.
 - Month membership is decided on `localDateTime`. The server-side `takenAt` window is
-  widened by 14 hours on each side (the maximum UTC offset) so no candidate is lost,
-  and the application then drops items whose `localDateTime` month does not match.
+  widened by 14 hours on each side (the maximum UTC offset) so no candidate is lost.
+  The application then keeps only items whose `localDateTime` **year and month** match
+  one of the requested year/month pairs (a widened window can pull in the last
+  hours of the previous year).
 - Assets without a usable `localDateTime` are excluded and counted in the result
   summary ("N photos skipped: missing capture date").
 - The configured `IMMICH_MEMORIES_TIMEZONE` only determines the default "current
@@ -115,27 +139,34 @@ default exclusions apart from other users' locked assets:
 
 ### Response fields used
 
-From `AssetResponseDto`: `id`, `type`, `visibility`, `isTrashed`, `localDateTime`,
+From `AssetResponseDto`.
+
+Required in the spec: `id`, `type`, `visibility`, `isTrashed`, `localDateTime`,
 `fileCreatedAt`, `checksum` (base64 SHA-1, used for exact duplicate detection),
-`width`, `height`, `originalMimeType`, `people[].id/name` (with `withPeople: true`),
-`isEdited`, `duplicateId` (Immich's own duplicate grouping, may be used as a hint),
-`stack`.
+`width`, `height`, `isEdited`, `ownerId`.
+
+Optional (must be modelled as optional): `originalMimeType`, `people` (only with
+`withPeople: true`), `duplicateId` (Immich's own duplicate grouping, may be used as
+a hint), `stack`.
 
 The client validates responses with Pydantic models that ignore unknown fields
 and fail clearly on missing required ones.
 
 ### People
 
-`GET /api/people?size=1000&page=N&withHidden=false` → `PeopleResponseDto`
-(`people`, `total`, `hidden`, `hasNextPage`). Only named, non-hidden people are
-offered by default.
+`GET /api/people?size=1000&page=N&withHidden=false` → `PeopleResponseDto` with
+required `people`, `total`, `hidden` and optional `hasNextPage` (treat absent as
+"no more pages" only when `people` is shorter than `size`). Only named, non-hidden
+people are offered by default.
 
 ### Thumbnails and downloads
 
-- `GET /api/assets/{id}/thumbnail?size=thumbnail|preview|fullsize` for the gallery
-  (proxied through the backend, never fetched by the browser directly).
-- `GET /api/assets/{id}/original` for export input. Whether to request the edited
-  version (`edited=true`) is the user's choice, default edited (ADR-0010).
+- Gallery: `GET /api/assets/{id}/thumbnail` with `size=thumbnail` or `size=preview`
+  only, proxied through the backend and never fetched by the browser directly.
+  `size=fullsize` is **not used**: the spec says it may redirect to `downloadAsset`,
+  which conflicts with the no-redirect policy and needs a different permission.
+- Export input: `GET /api/assets/{id}/original`, with `edited=true` when the user
+  chose the edited version (ADR-0010, default edited).
 - Asset IDs are validated as UUIDs before they are placed in a path.
 
 ## Known pitfalls
@@ -149,7 +180,9 @@ offered by default.
 
 1. Download `open-api/immich-openapi-specs.json` for the release tag.
 2. Diff the operations in the allowlist (path, method, permission, parameters).
-3. Diff `MetadataSearchDto`, `SearchFilter`, `AssetResponseDto`, `PeopleResponseDto`.
-4. Check `searchAssetBuilder` for changes to default exclusions.
+3. Diff `MetadataSearchDto`, `SearchFilter`, `SearchResponseDto`, `AssetResponseDto`,
+   `PeopleResponseDto`, `ServerVersionResponseDto` (required vs optional fields).
+4. Check `searchAssetBuilder`, `applyLockedVisibilityPolicy` and the partner lookup in
+   `search.service.ts` for behaviour changes.
 5. Run the contract tests against recorded fixtures for that version.
-6. Update the table above and `CHANGELOG.md`.
+6. Update the tables above and `CHANGELOG.md`.

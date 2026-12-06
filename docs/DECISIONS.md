@@ -89,8 +89,15 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   example deployment; a persistent warning banner while the default password is in
   use; login rate limiting; the container log warns on every start while the default
   password is unchanged.
-- **Open follow-up for the owner:** force a password change at first login
-  (recommended).
+- **Forced password change (owner, 2026-12-06):** while the default password is in
+  use, a login yields a *password-change-only* session: every route except
+  "change password" and "log out" is refused until the password is changed. This
+  must be in place before any photo route ships.
+- **Operational rule:** the first login and password change must happen locally
+  (the example deployment binds to `127.0.0.1`). Remote access through a reverse
+  proxy or VPN must not be enabled until the default password has been changed.
+  Warnings and rate limits alone do not prevent a first successful login with a
+  known password.
 - **Reconsider if:** the app is commonly exposed beyond localhost, or OIDC is
   requested.
 
@@ -109,6 +116,9 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   them by partners.
 - **Decision:** Partner photos are included in discovery. No extra filter is applied.
 - **Rationale:** Family photos are often taken on a partner's phone.
+- **Constraints (verified in source, v3.2.0–v3.4.2):** only partners that the key
+  owner has enabled in their timeline are searched; a partner photo only matches if
+  a visible face is linked to a selected person group.
 - **Trade-offs:** Exclusions and duplicates must handle assets owned by another
   Immich user (keyed by asset ID, which is globally unique).
 
@@ -130,8 +140,11 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   privacy warning.
 - **Security implications:** Default protects location privacy; keeping GPS is an
   explicit, informed choice.
+- **Snapshot:** an export job stores a copy of the metadata choices (and profile)
+  that were active when it started; changing Settings later does not affect it.
 - **Note:** Replaces the per-profile "metadata preservation preference" in
-  PROJECT_PLAN §5 with a global setting.
+  PROJECT_PLAN §5 with a global setting (§5 updated accordingly). Independent of the
+  edited/original choice (ADR-0010).
 
 ## ADR-0008 – Tooling: uv, Ruff, Mypy (strict), Bandit, pip-audit
 

@@ -11,13 +11,28 @@ database, not here.
 |---|---|---|
 | `IMMICH_MEMORIES_IMMICH_URL` | – | Base URL of Immich, e.g. `https://immich.example.lan`. `http`/`https` only; no credentials, query string or fragment. Trailing slash is removed. |
 | `IMMICH_MEMORIES_IMMICH_API_KEY` | – | Immich API key. Prefer the `_FILE` variant. |
-| `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Max 4 KiB. Cannot be combined with the variable above. |
+| `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Regular file, max 4 KiB, UTF-8, one token. Cannot be combined with the variable above. |
 | `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` | – | CA bundle for an Immich server using a private CA. TLS verification cannot be disabled. |
 | `IMMICH_MEMORIES_TIMEZONE` | `UTC` | IANA timezone (e.g. `Europe/Oslo`) used to decide the current month and year. |
 | `IMMICH_MEMORIES_DATA_DIR` | `/data` | Writable directory for the database and exports. |
 
-Invalid configuration stops the application at startup with an error that names the
-setting but never echoes its value.
+Configuration is validated when the application starts. Invalid configuration (for
+example a malformed URL, an unknown timezone or an unreadable secret file) stops the
+container with an error that names the setting but never echoes its value. The
+health check only reports liveness, never configuration.
+
+## Secret file permissions
+
+With Docker Compose (non-Swarm), a file secret is bind-mounted with the host file's
+owner and mode. The container runs as UID/GID `10001`, so make the file readable by
+that user only, not world-readable:
+
+```bash
+mkdir -p secrets
+printf '%s' 'your-immich-api-key' > secrets/immich_api_key
+sudo chown 10001:10001 secrets/immich_api_key
+sudo chmod 0400 secrets/immich_api_key
+```
 
 ## Immich API key
 
@@ -27,6 +42,17 @@ permissions (see [IMMICH_API.md](IMMICH_API.md)):
 `user.read`, `person.read`, `asset.read`, `asset.view`, `asset.download`
 
 Do not use a key with the `all` permission or an admin account's key.
+
+## First login (implemented in #6)
+
+The first start creates the account `admin` with password `admin` (ADR-0006). The
+first login only allows changing the password; nothing else is accessible until it is
+changed.
+
+**Do the first login locally** (`http://127.0.0.1:8080` on the Docker host, or an SSH
+tunnel). Do not enable remote access through a reverse proxy or VPN until the default
+password has been changed: anyone who reaches the login page first could set the
+password themselves.
 
 ## Network exposure
 

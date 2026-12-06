@@ -46,17 +46,17 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Session fixation / theft | New session ID on login, `HttpOnly`, `Secure` (when HTTPS), `SameSite=Strict`, idle + absolute timeout, server-side session store |
 | CSRF | Synchronizer token on all state-changing requests (HTMX sends header), `SameSite=Strict`, Origin check |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
-| Default credentials (`admin`/`admin`, ADR-0006) | Localhost-only binding by default; persistent UI banner and startup log warning while the default password is unchanged; login rate limiting; (recommended, pending owner) forced change at first login |
+| Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning while unchanged; login rate limiting |
 | Privilege escalation between users | Role check on user management and settings routes; users can only access their own export jobs; last admin cannot be removed |
 
 ### 4.2 API credentials
 
 | Threat | Control |
 |---|---|
-| Key leakage via logs/errors | `SecretStr`, Pydantic `hide_input_in_errors`, log redaction filter, tests asserting the key never appears in logs or responses |
+| Key leakage via logs/errors | `SecretStr`; configuration loaded once at startup through `load_settings()`, which emits a sanitized `ConfigError` (no input values, original `ValidationError` not chained); tests for direct and environment-sourced keys; CI checks container logs for a synthetic key; log redaction filter planned with logging (#4) |
 | Key exposure to browser | Browser never talks to Immich; all thumbnails proxied |
 | Over-privileged key | Documented minimum permissions; connection test reads `GET /api/api-keys/me` and warns on extra or `all` permissions |
-| Key at rest | Docker secret file (`*_FILE`), never stored in SQLite or settings |
+| Key at rest | Docker secret file (`*_FILE`) owned by UID 10001 with mode `0400`, read with a hard size bound, regular files only; never stored in SQLite or settings |
 
 ### 4.3 Application → Immich (boundary 2): SSRF and integrity
 
@@ -86,7 +86,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Decompression bomb | Max download bytes, `Image.MAX_IMAGE_PIXELS` set explicitly, header-only size check before full decode |
 | Memory/CPU exhaustion | Processing in a worker subprocess with `RLIMIT_AS`/`RLIMIT_CPU`, bounded concurrency, per-job time limit |
 | Exploits in native decoders (libjpeg, libheif, libwebp) | Patched dependencies (Dependabot, Trivy), only formats on an allowlist are opened, worker isolation limits blast radius |
-| Metadata leakage in exports | Metadata stripped by default (re-encode without EXIF/XMP/ICC except sRGB) |
+| Metadata leakage in exports | All metadata stripped by default (re-encode without EXIF/XMP/ICC except sRGB); categories can be kept only via Settings (ADR-0011), GPS behind an explicit privacy warning; each export snapshots the choices it used |
 | External converters | None; no `subprocess` calls to ImageMagick/ffmpeg |
 
 ### 4.6 Temporary storage and exports (boundary 4)
@@ -105,8 +105,8 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Malicious/compromised dependency | `uv.lock` with hashes, small dependency set, pip-audit, Dependabot, review of new deps |
 | Compromised GitHub Action | Actions pinned to commit SHAs, least-privilege `permissions`, `persist-credentials: false` |
 | Secret leakage in repo | Gitleaks in CI, `.gitignore` for `.env`/`secrets/` |
-| Publishing from untrusted PRs | Publish workflow only on tags/main; no secrets on `pull_request` from forks |
-| Base image vulnerabilities | Digest-pinned slim image, `apt-get upgrade` at build time, Trivy scan (fails on fixable HIGH/CRITICAL), Dependabot for Docker |
+| Publishing from untrusted PRs | **Planned (#18):** publish workflow runs only on tags/main; no secrets on `pull_request` from forks. Today no workflow has publishing credentials |
+| Base image vulnerabilities | Digest-pinned slim image, `apt-get upgrade` at build time, pip removed from runtime, Trivy gate on fixable HIGH/CRITICAL plus an advisory report of all HIGH/CRITICAL including unfixed (job summary + artifact) for tracking exceptions, Dependabot for Docker |
 | Telemetry via dependencies | FastAPI pulls in `opentelemetry-api`, which is a no-op without SDK/exporter; `tests/security/test_no_telemetry.py` fails if an SDK, exporter or similar backend is installed |
 
 ### 4.8 Container
@@ -118,8 +118,10 @@ tmpfs `/tmp`, single writable volume `/data`, CPU/memory/PID limits, published o
 ## 5. Abuse scenarios
 
 1. *A guest on the Wi-Fi opens the app.* → Login required. If the default
-   `admin`/`admin` password is still unchanged **and** the app is exposed beyond
-   localhost, the guest gets in — hence the warnings and recommended forced change.
+   `admin`/`admin` password is still unchanged **and** the app is already exposed
+   beyond localhost, the guest can log in first and take over the account by setting
+   the password. Mitigated operationally: first login locally, remote access only
+   afterwards (documented in docs/CONFIGURATION.md).
 2. *The UI is port-forwarded to the internet.* → Rate-limited login, secure cookies;
    documentation strongly recommends VPN or an authenticating reverse proxy.
 3. *A crafted HEIC in a shared album crashes or exploits the decoder.* → Limits +
