@@ -39,8 +39,10 @@ No secrets or private user information.
 **Not executed locally:** Docker build, container smoke test, Gitleaks and Trivy
 (Docker is not installed on the dev machine). They run in CI on PR #25. The first
 CI run failed Trivy on 7 fixable HIGH Debian CVEs (openssl, zstd) in the pinned
-base image; fixed by `apt-get upgrade` in the runtime stage. See the PR checks for
-the current status.
+base image, plus 5 HIGH in pip's vendored libraries; fixed by `apt-get upgrade`
+and removing pip from the runtime stage. After the fixes all five CI checks pass
+(lint/types/tests, Docker build + smoke test, Gitleaks, pip-audit + Bandit,
+Trivy + SBOM).
 
 ## Known failures / warnings
 
