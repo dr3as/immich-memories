@@ -11,6 +11,7 @@ from uuid import UUID
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from app.config import load_settings
 from app.services.immich import (
@@ -25,6 +26,7 @@ from app.services.immich import (
     ImmichUnavailableError,
     ImmichUnsupportedVersionError,
     SearchFilter,
+    TakenAt,
 )
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures" / "immich"
@@ -242,8 +244,22 @@ def test_non_retryable_status(status: int, error: type[ImmichError]) -> None:
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("status", [429, 502, 503, 504, 0])
-def test_retry_then_success(status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "failure",
+    [
+        429,
+        502,
+        503,
+        504,
+        httpx.ConnectError,
+        httpx.ReadError,
+        httpx.WriteError,
+        httpx.RemoteProtocolError,
+    ],
+)
+def test_retry_then_success(
+    failure: int | type[httpx.TransportError], monkeypatch: pytest.MonkeyPatch
+) -> None:
     calls = 0
     delays: list[float] = []
 
@@ -258,9 +274,9 @@ def test_retry_then_success(status: int, monkeypatch: pytest.MonkeyPatch) -> Non
         assert request.extensions["timeout"]["connect"] == 5
         if calls == 2:
             return httpx.Response(200, json={"id": _ID})
-        if status == 0:
-            raise httpx.ConnectError("synthetic connection failure")
-        return httpx.Response(status, headers={"Retry-After": "10000"} if status == 429 else {})
+        if not isinstance(failure, int):
+            raise failure("synthetic transport failure")
+        return httpx.Response(failure, headers={"Retry-After": "10000"} if failure == 429 else {})
 
     async def run() -> None:
         async with _client(handler) as client:
@@ -269,7 +285,7 @@ def test_retry_then_success(status: int, monkeypatch: pytest.MonkeyPatch) -> Non
     asyncio.run(run())
     assert calls == 2
     assert len(delays) == 1
-    if status == 429:
+    if failure == 429:
         assert delays == [15]
     else:
         assert 0.25 <= delays[0] <= 0.5
@@ -347,7 +363,7 @@ def test_oversized_download_aborts_stream(declared: bool) -> None:
     async def run() -> None:
         async with _client(handler, immich_max_download_bytes=5) as client:
             with pytest.raises(ImmichResponseTooLargeError):
-                await client.download_original(_ID)
+                await client.download_original(_ID, edited=False)
 
     asyncio.run(run())
     assert stream.closed
@@ -410,3 +426,86 @@ def test_api_key_absent_from_errors_logs_and_reprs(caplog: pytest.LogCaptureFixt
     caplog.set_level(logging.DEBUG)
     asyncio.run(run())
     assert _KEY not in caplog.text
+
+
+@pytest.mark.parametrize("error", [httpx.UnsupportedProtocol, httpx.ProxyError])
+def test_permanent_transport_failure_is_not_retried(error: type[httpx.TransportError]) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise error("synthetic transport failure", request=request)
+
+    async def run() -> None:
+        async with _client(handler) as client:
+            with pytest.raises(ImmichUnavailableError):
+                await client.current_user()
+
+    asyncio.run(run())
+    assert calls == 1
+
+
+def test_media_uses_longer_attempt_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    deadlines: list[float | None] = []
+    real_timeout = asyncio.timeout
+
+    def timeout(delay: float | None) -> asyncio.Timeout:
+        deadlines.append(delay)
+        return real_timeout(delay)
+
+    monkeypatch.setattr(asyncio, "timeout", timeout)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.extensions["timeout"]["read"] == 15
+        if request.url.path.endswith("/original"):
+            assert "edited" not in request.url.params
+            return httpx.Response(200, content=b"synthetic media")
+        return httpx.Response(200, json={"id": _ID})
+
+    async def run() -> None:
+        async with _client(handler) as client:
+            await client.current_user()
+            await client.download_original(_ID, edited=False)
+
+    asyncio.run(run())
+    assert deadlines == [45, 300]
+
+
+def test_version_cache_rechecks_at_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 100.0
+    requests = 0
+    monkeypatch.setattr("app.services.immich.monotonic", lambda: now)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        assert request.url.path.endswith("/server/version")
+        assert "x-api-key" not in request.headers
+        requests += 1
+        data = _fixture("3.2.0", "version")
+        if requests > 1:
+            data["minor"] = 1
+        return httpx.Response(200, json=data)
+
+    async def run() -> None:
+        nonlocal now
+        async with _client(handler) as client:
+            assert (await client.server_version()).supported
+            now += 59
+            assert (await client.require_supported_version()).supported
+            assert requests == 1
+            now += 1
+            with pytest.raises(ImmichUnsupportedVersionError):
+                await client.require_supported_version()
+            assert requests == 2
+            with pytest.raises(ImmichUnsupportedVersionError):
+                await client.require_supported_version()
+            assert requests == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("upper", ["2025-12-01T13:00:00+01:00", "2025-12-01T11:00:00Z"])
+def test_taken_at_requires_an_increasing_interval(upper: str) -> None:
+    with pytest.raises(ValidationError, match="gte must be earlier"):
+        TakenAt.model_validate({"gte": "2025-12-01T12:00:00Z", "lt": upper})

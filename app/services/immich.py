@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from random import SystemRandom
+from time import monotonic
 from types import MappingProxyType, TracebackType
 from typing import Annotated, Literal, Self
 from uuid import UUID
@@ -24,6 +25,7 @@ from pydantic import (
     Field,
     NonNegativeInt,
     ValidationError,
+    model_validator,
 )
 
 from app.config import Settings
@@ -49,7 +51,9 @@ _CONCURRENCY = 4
 _ATTEMPTS = 3
 _JITTER = SystemRandom()
 _TIMEOUT = httpx.Timeout(15, connect=5, pool=5)
-_ATTEMPT_SECONDS = 45
+_JSON_ATTEMPT_SECONDS = 45
+_MEDIA_ATTEMPT_SECONDS = 300
+_VERSION_TTL_SECONDS = 60
 _MAX_RETRY_AFTER = 15
 _MAX_JSON_BYTES = 16 * 1024 * 1024
 _RETRY_STATUSES = frozenset({429, 502, 503, 504})
@@ -132,6 +136,8 @@ class Ping(_Response):
 
 
 class ServerVersion(_Response):
+    model_config = ConfigDict(frozen=True)
+
     major: NonNegativeInt
     minor: NonNegativeInt
     patch: NonNegativeInt
@@ -227,6 +233,12 @@ class TakenAt(_Filter):
     gte: AwareDatetime
     lt: AwareDatetime
 
+    @model_validator(mode="after")
+    def _check_order(self) -> Self:
+        if self.gte >= self.lt:
+            raise ValueError("takenAt gte must be earlier than lt")
+        return self
+
 
 class SearchClause(_Filter):
     taken_at: TakenAt | None = Field(
@@ -303,6 +315,7 @@ class ImmichClient:
         self._slots = asyncio.Semaphore(_CONCURRENCY)
         self._version_lock = asyncio.Lock()
         self._checked_version: ServerVersion | None = None
+        self._version_expires_at = 0.0
         try:
             tls = ssl.create_default_context()
             if settings.immich_ca_bundle is not None:
@@ -366,14 +379,17 @@ class ImmichClient:
 
         url = self._http.base_url.join(path.lstrip("/"))
         limit = self._media_limit if media else _MAX_JSON_BYTES
+        attempt_seconds = _MEDIA_ATTEMPT_SECONDS if media else _JSON_ATTEMPT_SECONDS
         for attempt in range(_ATTEMPTS):
             # Explicit Request avoids replaying cookies from upstream.
             request = httpx.Request(method, url, headers=headers, params=params, json=body)
             delay = 0.0
             try:
-                async with self._slots, asyncio.timeout(_ATTEMPT_SECONDS):
+                async with self._slots, asyncio.timeout(attempt_seconds):
                     result = await self._exchange(request, limit)
-            except (httpx.ConnectError, httpx.TimeoutException, TimeoutError):
+            except (httpx.UnsupportedProtocol, httpx.ProxyError):
+                break
+            except (httpx.TransportError, TimeoutError):
                 pass
             except (httpx.HTTPError, httpx.InvalidURL):
                 break
@@ -439,13 +455,20 @@ class ImmichClient:
         return await self._json(Ping, "/api/server/ping")
 
     async def server_version(self) -> ServerVersion:
+        async with self._version_lock:
+            return await self._refresh_version()
+
+    async def _refresh_version(self) -> ServerVersion:
         version = await self._json(ServerVersion, "/api/server/version")
         self._checked_version = version
+        self._version_expires_at = monotonic() + _VERSION_TTL_SECONDS
         return version
 
     async def require_supported_version(self) -> ServerVersion:
         async with self._version_lock:
-            version = self._checked_version or await self.server_version()
+            version = self._checked_version
+            if version is None or monotonic() >= self._version_expires_at:
+                version = await self._refresh_version()
         if not version.supported:
             raise ImmichUnsupportedVersionError("Immich 3.2.0 or newer is required")
         return version
@@ -523,7 +546,7 @@ class ImmichClient:
             media=True,
         )
 
-    async def download_original(self, asset_id: UUID | str, *, edited: bool = False) -> bytes:
+    async def download_original(self, asset_id: UUID | str, *, edited: bool) -> bytes:
         return await self._request(
             "GET",
             "/api/assets/{id}/original",

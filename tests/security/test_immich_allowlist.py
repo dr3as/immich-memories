@@ -66,9 +66,11 @@ def test_every_other_method_or_template_is_refused_before_io() -> None:
 def test_invalid_asset_and_person_ids_and_thumbnail_size_stop_before_io() -> None:
     async def run() -> None:
         async with _client() as client:
-            for method in (client.asset_info, client.person_thumbnail, client.download_original):
+            for method in (client.asset_info, client.person_thumbnail):
                 with pytest.raises(ImmichOperationError, match="UUID"):
                     await method("../users/me")
+            with pytest.raises(ImmichOperationError, match="UUID"):
+                await client.download_original("../users/me", edited=False)
             with pytest.raises(ImmichOperationError, match="UUID"):
                 await client.asset_thumbnail("not-a-uuid", size="preview")
             with pytest.raises(ImmichOperationError, match="size"):
