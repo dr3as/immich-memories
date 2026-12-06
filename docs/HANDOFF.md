@@ -1,0 +1,77 @@
+# Handoff
+
+Update this file before handing work to another agent or the owner.
+No secrets or private user information.
+
+## Current status
+
+- **Date:** 2026-12-06
+- **Last agent:** Claude Code (Claude Opus 5.5)
+- **Active milestone:** v0.1.0 – Foundation
+- **Current branch:** `chore/project-foundation`
+- **Pull request:** #25 "Project foundation: docs, dev environment, CI and backlog"
+  (open, awaiting review by Codex and the owner; not merged)
+- **Related issues:** closes #1, #2; partially addresses #3 and #18
+
+## Recently completed
+
+- Specification review → PROJECT_PLAN.md Appendix A.
+- Immich API verified against the v3.4.2 OpenAPI spec and server source (not a live
+  server) → `docs/IMMICH_API.md`.
+- Documentation set: architecture, threat model, decisions (ADR-0001…0008), roadmap,
+  configuration, development, AGENTS.md / CLAUDE.md, SECURITY.md, CONTRIBUTING.md.
+- Minimal app: `app/config.py` (validated settings, Docker secrets),
+  `app/main.py` (security headers, `/healthz`, API docs disabled).
+- Dockerfile, compose.yaml, CI + security workflows, Dependabot, templates.
+- Labels, six milestones and issues #1–#24 created on GitHub.
+
+## Tests actually executed (locally, Raspberry Pi 5 / arm64, Python 3.13.5)
+
+| Command | Result |
+|---|---|
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | All files formatted |
+| `uv run mypy` | Success: no issues (strict) |
+| `uv run pytest` | 23 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
+| `uv run bandit -r app` | No issues |
+| `uv run pip-audit --strict` | No known vulnerabilities |
+
+**Not executed locally:** Docker build, container smoke test, Gitleaks, Trivy and
+the GitHub Actions workflows themselves (Docker is not installed on the dev
+machine). They run for the first time in CI on PR #25.
+
+## Known failures / warnings
+
+- Starlette warns that using `httpx` with `starlette.testclient` is deprecated.
+  Harmless for now; revisit when choosing the HTTP client in #4.
+
+## Outstanding security concerns
+
+- Authentication (#6) does not exist yet. The app currently exposes only `/healthz`,
+  but **no photo-related route may be added before #6 is merged**.
+- `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` is parsed but not used until the client (#4).
+- Plain-HTTP Immich on a LAN is allowed (with a warning planned); residual risk
+  documented in the threat model.
+
+## Decisions awaiting the owner
+
+| Item | Where |
+|---|---|
+| Minimum Immich version 3.2.0 | ADR-0005 |
+| Single local admin account | ADR-0006 (blocks #6) |
+| Include partner-shared photos? | PROJECT_PLAN A.1.4 |
+| Export edited or original version? | PROJECT_PLAN A.1.10 |
+| Metadata preservation scope (GPS) | PROJECT_PLAN A.1.7 |
+| Alembic vs. minimal migration runner | ADR-0007 (decide in #7) |
+| Accept ADR-0001…0004, 0008 | DECISIONS.md |
+
+## Recommended next task
+
+1. **Codex:** review PR #25 (especially `docs/IMMICH_API.md`, the threat model and
+   workflow pinning) and comment; do not merge.
+2. After merge: **#4 Read-only Immich API client** on `feat/4-immich-client`, followed
+   by #7 and #5. #6 once ADR-0006 is decided.
+
+## Files currently being modified
+
+None after PR #25 is opened.
