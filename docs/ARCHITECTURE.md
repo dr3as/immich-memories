@@ -67,7 +67,7 @@ Modules are created when they get real code (no empty placeholders).
 | `export_profiles` | Name, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
 | `export_jobs` | Job UUID, creator FK, status, UTC timestamps, snapshot of export choices and output basename |
 | `asset_hashes` | Asset UUID, Immich checksum, perceptual hash and UTC computation time |
-| `users` | ID, case-insensitive username, password hash, role, password-change flag and UTC timestamps |
+| `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |
 
 Exclusions and profiles are shared under the assumption in ADR-0006. The owner
 has yet to confirm the sharing model. Authentication and sessions follow in #6.

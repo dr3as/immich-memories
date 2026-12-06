@@ -186,8 +186,9 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Rationale:** Core keeps SQL and transaction boundaries explicit and avoids
   ORM identity state. Typed settings let SQLite enforce defaults and constraints.
   Job snapshots preserve the settings the job used after preferences change.
-- **Trade-offs:** Adding a setting requires a migration. The username index uses
-  Unicode case folding registered by the engine, so maintenance connections
-  that need the index must register the same collation.
+- **Trade-offs:** Adding a setting requires a migration. The app must update
+  `username_key` alongside the display username and normalize lookup inputs
+  with the same NFKC and case-folding function. SQLite enforces plain uniqueness
+  on stored keys, so standard SQLite tools can work without application hooks.
 - **Reconsider if:** The app needs independently extensible settings or object
   relationships become hard to maintain with Core.
