@@ -28,7 +28,7 @@ services:
         limits:
           cpus: "2.0"
           memory: 1g
-    pids_limit: 256
+          pids: 256
 
 secrets:
   immich_api_key:
