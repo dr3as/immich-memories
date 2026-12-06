@@ -13,3 +13,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # The Python minor version is pinned together with requires-python, mypy,
+    # CI and the Dockerfile's ensurepip path; change it deliberately in one PR.
+    # Patch tags and digest refreshes still arrive.
+    ignore:
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
