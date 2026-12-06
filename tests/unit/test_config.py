@@ -22,6 +22,9 @@ def test_defaults_are_unconfigured() -> None:
         ("https://immich.example.lan/", "https://immich.example.lan"),
         ("http://192.168.1.10:2283", "http://192.168.1.10:2283"),
         ("  https://photos.example.com/immich  ", "https://photos.example.com/immich"),
+        ("https://[2001:db8::10]:2283", "https://[2001:db8::10]:2283"),
+        ("http://[::1]", "http://[::1]"),
+        ("https://proxy.example.lan/immich/", "https://proxy.example.lan/immich"),
     ],
 )
 def test_valid_immich_urls(raw: str, expected: str) -> None:
@@ -45,6 +48,14 @@ def test_valid_immich_urls(raw: str, expected: str) -> None:
         "https://immich.exa mple.lan",
         "https://immich.example.lan/\x00",
         "https://immich.example.lan/\napi",
+        "https://immich.example.lan/?",
+        "https://immich.example.lan/#",
+        "https://immich.example.lan?",
+        "https://immich.example.lan:",
+        "https://[::1]:",
+        "https://immich.example.lan\\evil.example",
+        "https://immich.example.lan/a\\b",
+        "https://[not-ipv6",
     ],
 )
 def test_invalid_immich_urls(raw: str) -> None:
@@ -182,3 +193,35 @@ def test_load_settings_names_the_setting(
         load_settings()
     _assert_sanitized(excinfo.value, caplog)
     assert "IMMICH_MEMORIES_IMMICH_URL" in str(excinfo.value)
+
+
+def test_url_parser_error_does_not_leak_credentials(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # urlsplit() rejects this netloc with a message that echoes it, credentials included.
+    monkeypatch.setenv(
+        "IMMICH_MEMORIES_IMMICH_URL", f"https://user:{FAKE_KEY}@immich.ex\uff03ample.lan"
+    )
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings()
+    _assert_sanitized(excinfo.value, caplog)
+    assert "IMMICH_MEMORIES_IMMICH_URL" in str(excinfo.value)
+
+
+def test_secret_file_errors_do_not_reveal_path(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    secret_dir = tmp_path / "private-location-name"
+    secret_dir.mkdir()
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(immich_api_key_file=secret_dir / "missing")
+    assert "private-location-name" not in str(excinfo.value)
+    assert "private-location-name" not in caplog.text
+    assert "IMMICH_MEMORIES_IMMICH_API_KEY_FILE" in str(excinfo.value)
+
+
+def test_non_value_errors_use_controlled_text(caplog: pytest.LogCaptureFixture) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load_settings(timezone={"nested": FAKE_KEY})
+    _assert_sanitized(excinfo.value, caplog)
+    assert "invalid value (string_type)" in str(excinfo.value)

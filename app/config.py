@@ -45,8 +45,13 @@ def _validate_secret_text(value: str) -> str:
     return value
 
 
+_KEY_FILE_SETTING = f"{ENV_PREFIX}IMMICH_API_KEY_FILE"
+
+
 def _read_secret_file(path: Path) -> SecretStr:
     """Read a small secret file with a hard size bound.
+
+    Error messages name the setting, never the path or the contents.
 
     Only regular files are accepted (no FIFOs, devices or directories). The file is
     opened non-blocking so a FIFO cannot hang startup, and at most
@@ -55,25 +60,25 @@ def _read_secret_file(path: Path) -> SecretStr:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as exc:
-        raise ConfigError(f"Cannot read secret file {path}: {type(exc).__name__}") from None
+        raise ConfigError(f"Cannot read {_KEY_FILE_SETTING}: {type(exc).__name__}") from None
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise ConfigError(f"Secret file is not a regular file: {path}")
+            raise ConfigError(f"{_KEY_FILE_SETTING} is not a regular file")
         raw = os.read(fd, MAX_SECRET_FILE_BYTES + 1)
     except OSError as exc:
-        raise ConfigError(f"Cannot read secret file {path}: {type(exc).__name__}") from None
+        raise ConfigError(f"Cannot read {_KEY_FILE_SETTING}: {type(exc).__name__}") from None
     finally:
         os.close(fd)
     if len(raw) > MAX_SECRET_FILE_BYTES:
-        raise ConfigError(f"Secret file is too large: {path}")
+        raise ConfigError(f"{_KEY_FILE_SETTING} is too large")
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        raise ConfigError(f"Secret file is not valid UTF-8: {path}") from None
+        raise ConfigError(f"{_KEY_FILE_SETTING} is not valid UTF-8") from None
     try:
         return SecretStr(_validate_secret_text(text))
     except ValueError as exc:
-        raise ConfigError(f"Invalid secret file {path}: {exc}") from None
+        raise ConfigError(f"Invalid {_KEY_FILE_SETTING}: {exc}") from None
 
 
 class Settings(BaseSettings):
@@ -104,19 +109,24 @@ class Settings(BaseSettings):
         value = value.strip()
         if _has_space_or_control(value):
             raise ValueError("Immich URL must not contain whitespace or control characters")
-        parts = urlsplit(value)
+        if any(ch in value for ch in "?#\\"):
+            raise ValueError("Immich URL must not contain '?', '#' or backslashes")
+        # urllib's own error messages can echo the input (including credentials),
+        # so every parser error is replaced by a fixed message.
+        try:
+            parts = urlsplit(value)
+            hostname = parts.hostname
+            parts.port  # noqa: B018 - accessing .port validates it
+        except ValueError:
+            raise ValueError("Immich URL could not be parsed") from None
         if parts.scheme not in {"http", "https"}:
             raise ValueError("Immich URL must use http or https")
         if "@" in parts.netloc:
             raise ValueError("Immich URL must not contain credentials")
-        if not parts.hostname:
+        if not hostname:
             raise ValueError("Immich URL must include a host name")
-        try:
-            parts.port  # noqa: B018 - accessing .port validates it
-        except ValueError:
-            raise ValueError("Immich URL has an invalid port") from None
-        if parts.query or parts.fragment:
-            raise ValueError("Immich URL must not contain a query string or fragment")
+        if parts.netloc.endswith(":"):
+            raise ValueError("Immich URL has an empty port")
         # Normalise: no trailing slash, the client appends API paths itself.
         return value.rstrip("/")
 
@@ -157,9 +167,17 @@ class Settings(BaseSettings):
 
 
 def _describe(error: Any) -> str:
+    """Render one validation error from controlled text only.
+
+    ``value_error`` messages come from this module's validators, which only raise
+    fixed strings. Every other Pydantic message is replaced by its error type, since
+    built-in messages are not guaranteed to be free of input.
+    """
     loc = error.get("loc") or ()
     name = f"{ENV_PREFIX}{str(loc[0]).upper()}" if loc else "configuration"
-    return f"{name}: {error.get('msg', 'invalid value')}"
+    if error.get("type") == "value_error":
+        return f"{name}: {error.get('msg', 'invalid value')}"
+    return f"{name}: invalid value ({error.get('type', 'unknown')})"
 
 
 def load_settings(**overrides: Any) -> Settings:

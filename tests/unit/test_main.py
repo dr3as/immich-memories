@@ -43,7 +43,7 @@ def test_startup_fails_on_invalid_config(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_startup_fails_on_unreadable_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("IMMICH_MEMORIES_IMMICH_API_KEY_FILE", "/nonexistent/immich_api_key")
-    with pytest.raises(ConfigError, match="Cannot read secret file"):
+    with pytest.raises(ConfigError, match="Cannot read IMMICH_MEMORIES_IMMICH_API_KEY_FILE"):
         create_app()
 
 
