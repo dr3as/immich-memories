@@ -69,18 +69,22 @@ requests.
 ## Client usage
 
 `app.services.immich.ImmichClient` takes validated Settings and is an async
-context manager. `server_version()` returns a version with a `supported` property.
-`iter_search_pages(SearchFilter(...))` checks the version once per client and
-yields validated asset pages. Pass date windows and people in the filter. The
-client supplies the image, timeline and non-trashed predicates. `people()` returns
-an individual page, while `iter_people()` follows the pagination flags.
+context manager. `server_version()` fetches the version and returns a
+`supported` property. `iter_search_pages(SearchFilter(...))` checks the version
+before pagination and yields validated asset pages. The client reuses the latest
+version result for 60 seconds before checking again. Pass people and increasing
+date windows (`gte < lt`) in the filter. The client supplies the image, timeline
+and non-trashed predicates. `people()` returns an individual page, while
+`iter_people()` follows the pagination flags.
 
 The client uses a verified TLS context, an optional private CA and no ambient
-proxy configuration. Calls have phase and attempt deadlines, with a maximum of
-four simultaneous requests per client. Up to three attempts are made for connect
-errors, timeouts, 429 and 502–504, with exponential backoff, jitter and a
-15-second cap on Retry-After. No redirects are followed. Error messages are
-derived from status or schema type, without including upstream response data.
+proxy configuration. Each client allows up to four simultaneous requests. JSON
+requests have a 45-second deadline per attempt and media requests have a
+five-minute deadline per attempt. Both use a 15-second per-read timeout.
+Up to three attempts are made for transport errors, timeouts, 429 and 502–504,
+with exponential backoff, jitter and a 15-second cap on Retry-After. Unsupported
+protocol and proxy errors fail immediately. No redirects are followed. Error
+messages use the status or schema type without including upstream response data.
 
 Media reads check the byte limit incrementally and expose bytes only after the
 response finishes successfully. A failed attempt cannot expose partial media.
@@ -195,8 +199,9 @@ people are offered by default.
   only, proxied through the backend and never fetched by the browser directly.
   `size=fullsize` is **not used**: the spec says it may redirect to `downloadAsset`,
   which conflicts with the no-redirect policy and needs a different permission.
-- Export input: `GET /api/assets/{id}/original`, with `edited=true` when the user
-  chose the edited version (ADR-0010, default edited).
+- Export input: `GET /api/assets/{id}/original`. Callers pass `edited` explicitly
+  to `download_original()` and use `True` for the edited version, the export
+  default in ADR-0010.
 - Asset IDs are validated as UUIDs before they are placed in a path.
 
 ## Known pitfalls
