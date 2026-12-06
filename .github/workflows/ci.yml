@@ -56,12 +56,14 @@ jobs:
         run: |
           docker run -d --name im --read-only --cap-drop ALL \
             --security-opt no-new-privileges:true --tmpfs /tmp -p 127.0.0.1:8080:8080 immich-memories:ci
+          ok=0
           for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8080/healthz; then exit 0; fi
+            if curl -fsS http://127.0.0.1:8080/healthz; then ok=1; break; fi
             sleep 1
           done
           docker logs im
-          exit 1
+          docker rm -f im
+          test "$ok" -eq 1
       - name: Compose smoke test with synthetic secret
         env:
           IMMICH_MEMORIES_IMMICH_URL: https://immich.example.invalid
