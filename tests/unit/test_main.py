@@ -1,8 +1,16 @@
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
 from app.config import ConfigError
+from app.database import DatabaseStartupError
 from app.main import SECURITY_HEADERS, create_app
+
+
+@pytest.fixture(autouse=True)
+def data_dir(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_DATA_DIR", str(tmp_path))
 
 
 def _client() -> TestClient:
@@ -52,3 +60,13 @@ def test_healthz_reveals_no_configuration(monkeypatch: pytest.MonkeyPatch) -> No
     response = TestClient(create_app()).get("/healthz")
     assert response.json() == {"status": "ok"}
     assert "immich.example.lan" not in response.text
+
+
+def test_factory_refuses_missing_database_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_DATA_DIR", str(tmp_path / "missing-fixture-dir"))
+    with pytest.raises(DatabaseStartupError, match="IMMICH_MEMORIES_DATA_DIR") as caught:
+        create_app()
+    assert "missing-fixture-dir" not in str(caught.value)
+    assert caught.value.__context__ is None

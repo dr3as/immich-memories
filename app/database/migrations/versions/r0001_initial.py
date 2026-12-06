@@ -1,0 +1,138 @@
+"""Create the initial application schema."""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0001_initial"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.create_table(
+        "users",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("username", sa.String(collation="UNICODE_NOCASE"), nullable=False),
+        sa.Column("password_hash", sa.String, nullable=False),
+        sa.Column("role", sa.String, nullable=False),
+        sa.Column("must_change_password", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column(
+            "created_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
+        ),
+        sa.Column(
+            "updated_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
+        ),
+        sa.UniqueConstraint("username", name="uq_users_username"),
+        sa.CheckConstraint("length(trim(username)) > 0", name="ck_users_name_present"),
+        sa.CheckConstraint("role IN ('admin', 'user')", name="ck_users_role"),
+        sa.CheckConstraint("must_change_password IN (0, 1)", name="ck_users_must_change_password"),
+    )
+    op.create_table(
+        "instance",
+        sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column("immich_user_id", sa.String(36), nullable=False),
+        sa.Column("last_seen_version", sa.String),
+        sa.CheckConstraint("id = 1", name="ck_instance_singleton"),
+    )
+    op.create_table(
+        "settings",
+        sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column("keep_capture_datetime", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("keep_camera", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("keep_gps", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
+        sa.CheckConstraint("id = 1", name="ck_settings_singleton"),
+        sa.CheckConstraint(
+            "keep_capture_datetime IN (0, 1) AND keep_camera IN (0, 1) "
+            "AND keep_gps IN (0, 1) AND prefer_edited IN (0, 1)",
+            name="ck_settings_boolean_flags",
+        ),
+    )
+    op.create_table(
+        "exclusions",
+        sa.Column("asset_id", sa.String(36), primary_key=True),
+        sa.Column(
+            "created_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
+        ),
+        sa.Column("reason", sa.String),
+    )
+    op.create_table(
+        "export_profiles",
+        sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column("name", sa.String, nullable=False),
+        sa.Column("width", sa.Integer),
+        sa.Column("height", sa.Integer),
+        sa.Column("jpeg_quality", sa.Integer, nullable=False),
+        sa.Column("resize_mode", sa.String, nullable=False, server_default="fit"),
+        sa.Column("background_color", sa.String),
+        sa.Column("max_photos", sa.Integer),
+        sa.Column("randomize_order", sa.Boolean, nullable=False, server_default=sa.false()),
+        sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
+        sa.CheckConstraint("length(trim(name)) > 0", name="ck_export_profiles_name_present"),
+        sa.CheckConstraint(
+            "(width IS NULL AND height IS NULL) OR "
+            "(width IS NOT NULL AND height IS NOT NULL AND width > 0 AND height > 0)",
+            name="ck_export_profiles_dimensions",
+        ),
+        sa.CheckConstraint("jpeg_quality BETWEEN 1 AND 100", name="ck_export_profiles_quality"),
+        sa.CheckConstraint(
+            "resize_mode IN ('fit', 'fill', 'blur_fill')", name="ck_export_profiles_mode"
+        ),
+        sa.CheckConstraint(
+            "max_photos IS NULL OR max_photos > 0", name="ck_export_profiles_max_photos"
+        ),
+        sa.CheckConstraint(
+            "randomize_order IN (0, 1) AND prefer_edited IN (0, 1)",
+            name="ck_export_profiles_boolean_flags",
+        ),
+    )
+    op.create_table(
+        "export_jobs",
+        sa.Column("id", sa.String(36), primary_key=True),
+        sa.Column(
+            "created_by",
+            sa.Integer,
+            sa.ForeignKey("users.id", name="fk_export_jobs_user"),
+            nullable=False,
+        ),
+        sa.Column("status", sa.String, nullable=False, server_default="queued"),
+        sa.Column(
+            "created_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
+        ),
+        sa.Column("started_at", sa.DateTime()),
+        sa.Column("finished_at", sa.DateTime()),
+        sa.Column("expires_at", sa.DateTime()),
+        sa.Column(
+            "settings_snapshot", sa.JSON, nullable=False, comment="Non-secret export choices only"
+        ),
+        sa.Column("output_filename", sa.String),
+        sa.CheckConstraint(
+            "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+            name="ck_export_jobs_status",
+        ),
+        sa.CheckConstraint(
+            "json_type(settings_snapshot) = 'object'", name="ck_export_jobs_snapshot"
+        ),
+        sa.CheckConstraint(
+            "output_filename IS NULL OR (length(trim(output_filename)) > 0 "
+            "AND output_filename NOT IN ('.', '..') AND instr(output_filename, '/') = 0 "
+            "AND instr(output_filename, char(92)) = 0 AND instr(output_filename, ':') = 0 "
+            "AND instr(output_filename, char(0)) = 0)",
+            name="ck_export_jobs_output_filename",
+        ),
+    )
+    op.create_index("ix_export_jobs_owner_created", "export_jobs", ["created_by", "created_at"])
+    op.create_index("ix_export_jobs_expires_at", "export_jobs", ["expires_at"])
+    op.create_table(
+        "asset_hashes",
+        sa.Column("asset_id", sa.String(36), primary_key=True),
+        sa.Column("checksum", sa.String, nullable=False),
+        sa.Column("perceptual_hash", sa.String, nullable=False),
+        sa.Column(
+            "computed_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
+        ),
+    )
+    op.create_index("ix_asset_hashes_checksum", "asset_hashes", ["checksum"])
+
+
+def downgrade() -> None:
+    raise RuntimeError("Database migrations are forward-only")

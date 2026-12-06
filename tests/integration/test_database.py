@@ -1,0 +1,199 @@
+import os
+import sqlite3
+import stat
+from contextlib import closing
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.runtime.migration import MigrationContext
+from alembic.script import ScriptDirectory
+from sqlalchemy.exc import IntegrityError, OperationalError
+
+from app.database import (
+    DatabaseStartupError,
+    create_database_engine,
+    initialize_database,
+    migration_config,
+)
+from app.database.schema import exclusions, export_jobs, instance, settings, users
+
+_FIXTURE_HASH = "synthetic-hash"
+_FILENAME = "immich-memories.db"
+_ID = UUID("3f2b8c1e-5d4a-4b7e-9c2f-1a6d8e0b4c71")
+
+
+def test_upgrade_to_head_idempotent_and_no_metadata_diff(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    first = (tmp_path / _FILENAME).read_bytes()
+    initialize_database(tmp_path)
+    assert (tmp_path / _FILENAME).read_bytes() == first
+    assert not (tmp_path / "backups").exists()
+
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.connect() as connection:
+            config = migration_config(connection)
+            assert MigrationContext.configure(connection).get_current_revision() == (
+                ScriptDirectory.from_config(config).get_current_head()
+            )
+            command.check(config)
+    finally:
+        engine.dispose()
+
+
+def test_engine_cannot_create_an_unprovisioned_file(tmp_path: Path) -> None:
+    engine = create_database_engine(tmp_path)
+    try:
+        with pytest.raises(OperationalError), engine.connect():
+            pytest.fail("Unprovisioned database unexpectedly opened")
+        assert not (tmp_path / _FILENAME).exists()
+    finally:
+        engine.dispose()
+
+
+def test_private_files_and_pragmas_on_multiple_connections(tmp_path: Path) -> None:
+    previous = os.umask(0)
+    try:
+        initialize_database(tmp_path)
+        engine = create_database_engine(tmp_path)
+        try:
+            with engine.begin() as first, engine.connect() as second:
+                for connection in (first, second):
+                    for query, expected in (
+                        ("PRAGMA foreign_keys", 1),
+                        ("PRAGMA journal_mode", "wal"),
+                        ("PRAGMA busy_timeout", 5000),
+                        ("PRAGMA synchronous", 1),
+                    ):
+                        assert connection.exec_driver_sql(query).scalar_one() == expected
+                for suffix in ("", "-wal", "-shm"):
+                    assert stat.S_IMODE((tmp_path / (_FILENAME + suffix)).stat().st_mode) == 0o600
+                with pytest.raises(IntegrityError):
+                    second.execute(
+                        export_jobs.insert().values(id=_ID, created_by=999, settings_snapshot={})
+                    )
+        finally:
+            engine.dispose()
+    finally:
+        os.umask(previous)
+
+
+def test_constraints_and_storage_types(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                users.insert().values(username="Fïxture", password_hash=_FIXTURE_HASH, role="admin")
+            )
+            with pytest.raises(IntegrityError):
+                db.execute(
+                    users.insert().values(
+                        username="fÏXTURE", password_hash=_FIXTURE_HASH, role="user"
+                    )
+                )
+            with pytest.raises(IntegrityError):
+                db.execute(
+                    users.insert().values(
+                        username="other", password_hash=_FIXTURE_HASH, role="owner"
+                    )
+                )
+            db.execute(instance.insert().values(id=1, immich_user_id=_ID))
+            with pytest.raises(IntegrityError):
+                db.execute(instance.insert().values(id=2, immich_user_id=_ID))
+            db.execute(settings.insert().values(id=1))
+            preferences = db.execute(sa.select(settings)).mappings().one()
+            assert preferences["prefer_edited"] is True
+            assert all(
+                preferences[key] is False
+                for key in ("keep_capture_datetime", "keep_camera", "keep_gps")
+            )
+            invalid_jobs: tuple[dict[str, object], ...] = (
+                {"status": "unexpected"},
+                {"output_filename": "/private/export.zip"},
+                {"settings_snapshot": []},
+            )
+            for fields in invalid_jobs:
+                with pytest.raises(IntegrityError):
+                    db.execute(
+                        export_jobs.insert().values(
+                            {"id": _ID, "created_by": 1, "settings_snapshot": {}} | fields
+                        )
+                    )
+            timestamp = datetime(2026, 12, 6, 13, tzinfo=timezone(timedelta(hours=1)))
+            db.execute(exclusions.insert().values(asset_id=_ID, created_at=timestamp))
+            assert db.execute(sa.select(exclusions.c.created_at)).scalar_one() == datetime(
+                2026, 12, 6, 12, tzinfo=UTC
+            )
+            assert db.exec_driver_sql("SELECT asset_id FROM exclusions").scalar_one() == str(_ID)
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("wal", [False, True])
+def test_unknown_revision_refuses_without_changing_database(tmp_path: Path, wal: bool) -> None:
+    database = tmp_path / _FILENAME
+    with closing(sqlite3.connect(database)) as fixture:
+        if wal:
+            fixture.execute("PRAGMA journal_mode=WAL")
+        fixture.execute("CREATE TABLE alembic_version (version_num TEXT NOT NULL)")
+        fixture.execute("INSERT INTO alembic_version VALUES (?)", ("9999_future",))
+        fixture.commit()
+    before = database.read_bytes()
+    original_mode = database.stat().st_mode
+    with pytest.raises(DatabaseStartupError, match="unknown or newer"):
+        initialize_database(tmp_path)
+    assert database.read_bytes() == before
+    assert database.stat().st_mode == original_mode
+    assert not (tmp_path / (_FILENAME + "-wal")).exists()
+    assert not (tmp_path / "backups").exists()
+
+
+def test_unwritable_data_directory_is_sanitized(tmp_path: Path) -> None:
+    data_dir = tmp_path / "synthetic-private-directory"
+    data_dir.mkdir(mode=0o500)
+    try:
+        with pytest.raises(DatabaseStartupError, match="IMMICH_MEMORIES_DATA_DIR") as caught:
+            initialize_database(data_dir)
+        assert str(data_dir) not in str(caught.value)
+        assert caught.value.__context__ is None
+    finally:
+        data_dir.chmod(0o700)
+
+
+def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path) -> None:
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    for index in range(4):
+        (backups / f"2000010{index + 1}T000000000000Z-immich-memories-fixture.db").touch()
+    unrelated = backups / "keep-this-file"
+    unrelated.touch()
+    with closing(sqlite3.connect(tmp_path / _FILENAME)) as source:
+        source.execute("PRAGMA journal_mode=WAL")
+        source.execute("PRAGMA wal_autocheckpoint=0")
+        source.execute("CREATE TABLE prior_data (value TEXT)")
+        source.execute("INSERT INTO prior_data VALUES (?)", ("synthetic",))
+        source.commit()
+        assert (tmp_path / (_FILENAME + "-wal")).stat().st_size > 0
+        initialize_database(tmp_path)
+
+    copies = sorted(backups.glob("*.db"))
+    assert len(copies) == 3
+    assert unrelated.exists()
+    latest = copies[-1]
+    assert stat.S_IMODE(latest.stat().st_mode) == 0o600
+    assert stat.S_IMODE(backups.stat().st_mode) == 0o700
+    with closing(sqlite3.connect(latest)) as restored:
+        assert restored.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
+        assert not restored.execute(
+            "SELECT name FROM sqlite_schema WHERE name = ?", ("users",)
+        ).fetchone()
+    with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
+        assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
+        assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0001_initial",
+        )
