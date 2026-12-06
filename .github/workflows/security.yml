@@ -76,14 +76,6 @@ jobs:
             cat trivy-advisory.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Trivy gate (fixable HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          skip-setup-trivy: true
-          image-ref: immich-memories:scan
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
       - name: Generate SBOM (CycloneDX)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -99,3 +91,12 @@ jobs:
             sbom.cdx.json
             trivy-advisory.txt
           retention-days: 30
+      # The gate runs last so the SBOM and advisory report are always uploaded.
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
+          image-ref: immich-memories:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
