@@ -22,6 +22,29 @@ example a malformed URL, an unknown timezone or an unreadable secret file) stops
 container with an error that names the setting but never echoes its value. The
 health check only reports liveness, never configuration.
 
+## SQLite database
+
+The app creates `immich-memories.db` inside `IMMICH_MEMORIES_DATA_DIR`. The
+directory must already exist and be writable by the application. Docker uses
+the `/data` volume owned by UID/GID 10001. Bind mounts must grant that UID
+write and traverse access. For direct development, create and configure a
+local `data/` directory as described in [DEVELOPMENT.md](DEVELOPMENT.md).
+
+The database and SQLite WAL and shared-memory files use mode `0600`. Each
+application connection enables foreign keys, WAL, a 5-second busy timeout and
+`synchronous=NORMAL`. Keep the data volume on a local filesystem with SQLite
+locking support.
+
+Startup upgrades the schema before serving requests. Before upgrading a
+non-empty database, SQLite takes a consistent copy in `backups/`, including
+committed changes still in the WAL. Backups use mode `0600` in a directory with
+mode `0700`. The app retains the three latest automatic copies. An unknown or
+newer revision stops startup without migrating the database. To roll back the
+app, stop it and restore a backup compatible with the older version. Keep a
+copy of the current database and any SQLite sidecars outside the restore
+location before replacing it. The automatic copies are stored on the same
+volume and do not replace an off-volume backup.
+
 ## Secret file permissions
 
 With Docker Compose (non-Swarm), a file secret is bind-mounted with the host file's

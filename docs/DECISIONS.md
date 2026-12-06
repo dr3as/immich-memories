@@ -103,11 +103,18 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 
 ## ADR-0007 – Database migrations
 
-- **Status:** Open (issue #7)
-- **Options:** Alembic + SQLAlchemy Core; a tiny ordered-SQL-file runner using
-  `sqlite3` and `PRAGMA user_version`.
-- **Leaning:** the tiny runner — standard library only, the schema is small. To be
-  decided in issue #7.
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** Use Alembic and SQLAlchemy 2.x with a synchronous SQLite engine
+  backed by Python's standard-library `sqlite3` driver. Run forward-only
+  migrations programmatically at startup with SQLite batch mode.
+- **Rationale:** Alembic provides versioned upgrades and automatic schema
+  comparison. SQLAlchemy supplies bind parameters, typed columns, and shared
+  metadata for migration generation.
+- **Trade-offs:** Two direct runtime dependencies and explicit migration
+  maintenance. SQLite still serializes writers, and a non-empty upgrade needs
+  enough disk space for a backup.
+- **Reconsider if:** Concurrent writes or multi-instance deployment exceed
+  SQLite's locking model, or migration tooling stops meeting the project's needs.
 
 ## ADR-0009 – Include partner-shared photos
 
@@ -169,3 +176,18 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   how many finished buffers they retain.
 - **Reconsider if:** Export workloads need larger downloads or direct streaming to
   a scoped temporary file.
+
+## ADR-0013 – Use Core tables for local persistence
+
+- **Status:** Proposed
+- **Decision:** Declare tables in SQLAlchemy Core metadata and use normal SQL
+  transactions. Model application settings as a singleton with typed columns and
+  database defaults. Record export choices in an export job's JSON snapshot.
+- **Rationale:** Core keeps SQL and transaction boundaries explicit and avoids
+  ORM identity state. Typed settings let SQLite enforce defaults and constraints.
+  Job snapshots preserve the settings the job used after preferences change.
+- **Trade-offs:** Adding a setting requires a migration. The username index uses
+  Unicode case folding registered by the engine, so maintenance connections
+  that need the index must register the same collation.
+- **Reconsider if:** The app needs independently extensible settings or object
+  relationships become hard to maintain with Core.

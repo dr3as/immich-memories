@@ -23,7 +23,8 @@ uv run mypy                    # strict type checking
 uv run pytest                  # tests
 uv run bandit -r app           # static security analysis
 uv run pip-audit --strict      # known-vulnerability check of dependencies
-uv run uvicorn --factory app.main:create_app --reload --port 8080
+mkdir -p data
+IMMICH_MEMORIES_DATA_DIR="$PWD/data" uv run uvicorn --factory app.main:create_app --reload --port 8080
 ```
 
 Run the first four before every push; CI runs the same commands.
@@ -34,6 +35,40 @@ Run the first four before every push; CI runs the same commands.
 - Commit both `pyproject.toml` and `uv.lock`.
 - New dependencies need a short justification in the PR (what it does, why the
   standard library is not enough, maintenance status).
+
+## SQLite migrations
+
+Change `app/database/schema.py`, then generate a revision against a disposable
+database at the current migration head. Run from the repository root.
+
+```bash
+uv run python - <<'PYTHON'
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from alembic import command
+from app.database import create_database_engine, initialize_database, migration_config
+
+with TemporaryDirectory() as directory:
+    data_dir = Path(directory)
+    initialize_database(data_dir)
+    engine = create_database_engine(data_dir)
+    try:
+        with engine.connect() as connection:
+            command.revision(migration_config(connection), message="describe change", autogenerate=True)
+    finally:
+        engine.dispose()
+PYTHON
+```
+
+Review the generated file under `app/database/migrations/versions/`. Keep
+historical migrations self-contained. When using the application timestamp or
+UUID types, specify their SQLite storage types (`sa.DateTime()` and
+`sa.String(36)`) in the revision. SQLite batch rendering is enabled, but verify
+table rebuilds with foreign keys and representative data. Include explicit
+data transformations when needed. Keep downgrades disabled. Add a migration
+test and run `uv run pytest tests/integration/test_database.py`, which includes
+an Alembic schema comparison.
 
 ## Tests
 
