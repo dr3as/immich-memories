@@ -98,6 +98,11 @@ class Settings(BaseSettings):
         default=None,
         description="Optional CA bundle for Immich servers using a private CA.",
     )
+    immich_max_download_bytes: int = Field(
+        default=64 * 1024 * 1024,
+        gt=0,
+        description="Maximum bytes per Immich download or thumbnail.",
+    )
     timezone: str = "UTC"
     data_dir: Path = Path("/data")
 

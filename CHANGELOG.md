@@ -15,3 +15,5 @@ project uses [Semantic Versioning](https://semver.org/).
 - Hardened Dockerfile and example Compose deployment.
 - CI (Ruff, Mypy, Pytest, Docker build) and security workflows (Gitleaks,
   pip-audit, Bandit, Trivy, SBOM); Dependabot.
+- Read-only async Immich client with version checks, cursor and people pagination,
+  bounded retries, and a configurable size limit for streamed media.

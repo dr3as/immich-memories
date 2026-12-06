@@ -10,9 +10,10 @@ database, not here.
 | Variable | Default | Description |
 |---|---|---|
 | `IMMICH_MEMORIES_IMMICH_URL` | – | Base URL of Immich, e.g. `https://immich.example.lan`. `http`/`https` only; no credentials, query string or fragment. Trailing slash is removed. |
-| `IMMICH_MEMORIES_IMMICH_API_KEY` | – | Immich API key. Prefer the `_FILE` variant. |
+| `IMMICH_MEMORIES_IMMICH_API_KEY` | – | Immich API key (ASCII). Prefer the `_FILE` variant. |
 | `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Regular file, max 4 KiB, UTF-8, one token. Cannot be combined with the variable above. |
 | `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` | – | CA bundle for an Immich server using a private CA. TLS verification cannot be disabled. |
+| `IMMICH_MEMORIES_IMMICH_MAX_DOWNLOAD_BYTES` | `67108864` (64 MiB) | Positive byte limit per thumbnail or original download. The client stops reading when the limit is exceeded. Set it in the environment or in Compose’s `.env` file. |
 | `IMMICH_MEMORIES_TIMEZONE` | `UTC` | IANA timezone (e.g. `Europe/Oslo`) used to decide the current month and year. |
 | `IMMICH_MEMORIES_DATA_DIR` | `/data` | Writable directory for the database and exports. |
 

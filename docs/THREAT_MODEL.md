@@ -53,7 +53,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 
 | Threat | Control |
 |---|---|
-| Key leakage via logs/errors | `SecretStr`; configuration loaded once at startup through `load_settings()`, which emits a sanitized `ConfigError` (no input values, original `ValidationError` not chained); tests for direct and environment-sourced keys; CI checks container logs for a synthetic key; log redaction filter planned with logging (#4) |
+| Key leakage via logs/errors | `SecretStr`; configuration loaded once at startup through `load_settings()`, which emits a sanitized `ConfigError` (no input values, original `ValidationError` not chained); tests for direct and environment-sourced keys; CI checks container logs for a synthetic key; Immich client suppresses HTTPX/HTTP Core wire logs during requests and returns typed, sanitized errors without upstream bodies or exception chains |
 | Key exposure to browser | Browser never talks to Immich; all thumbnails proxied |
 | Over-privileged key | Documented minimum permissions; connection test reads `GET /api/api-keys/me` and warns on extra or `all` permissions |
 | Key at rest | Docker secret file (`*_FILE`) owned by UID 10001 with mode `0400`, read with a hard size bound, regular files only; never stored in SQLite or settings |
@@ -64,8 +64,9 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|
 | SSRF via user-supplied URLs | Immich URL is admin config (env), not a UI field; no endpoint accepts URLs; asset IDs validated as UUIDs before path construction |
 | Redirect to other host carrying `x-api-key` | `follow_redirects=False`; any 3xx is an error |
-| DNS rebinding | Base URL fixed at startup; client sends requests only to that origin; **residual** risk documented (see §5) |
+| DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O |
+| Oversized or compressed upstream response | Incremental byte limit on media, separate JSON cap, identity encoding only, per-attempt deadline and bounded concurrency |
 | TLS downgrade | TLS verification always on; private CA via `IMMICH_MEMORIES_IMMICH_CA_BUNDLE`; no "insecure" switch. Plain `http://` is allowed for LAN servers but shown as a warning in the connection test |
 
 ### 4.4 Web application

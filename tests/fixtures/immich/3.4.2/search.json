@@ -1,0 +1,35 @@
+{
+  "assets": {
+    "items": [
+      {
+        "id": "cbbb03ce-7e78-46f2-9d03-a980cc850148",
+        "type": "IMAGE",
+        "visibility": "timeline",
+        "isTrashed": false,
+        "localDateTime": "2025-12-15T12:00:00.000Z",
+        "fileCreatedAt": "2025-12-15T11:00:00.000Z",
+        "checksum": "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "isEdited": false,
+        "ownerId": "a9e04d6b-2c3f-4e18-8b5a-7d1c9f3e2a60",
+        "width": 640,
+        "height": 480,
+        "duration": 1200,
+        "thumbhash": null,
+        "originalFileName": "synthetic.jpg",
+        "originalMimeType": "image/jpeg",
+        "people": []
+      }
+    ],
+    "nextCursor": null,
+    "nextPage": null,
+    "count": 1,
+    "total": 2,
+    "facets": []
+  },
+  "albums": {
+    "items": [],
+    "count": 0,
+    "total": 0,
+    "facets": []
+  }
+}
