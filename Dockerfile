@@ -17,10 +17,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     IMMICH_MEMORIES_DATA_DIR=/data
-# Apply Debian security updates newer than the pinned base image (Trivy gate).
+# Apply Debian security updates newer than the pinned base image, and remove pip
+# (with its vendored libraries) from the runtime image: nothing installs at runtime.
 RUN apt-get update \
     && apt-get -y upgrade --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
+    && rm -rf /usr/local/lib/python3.13/ensurepip
 RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
     && mkdir -p /data \
