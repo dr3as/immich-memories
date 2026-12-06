@@ -1,0 +1,17 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- Project plan, architecture, threat model, Immich API notes, roadmap and agent
+  instructions.
+- Validated configuration with Docker secrets support.
+- FastAPI application skeleton with security headers and health check.
+- Hardened Dockerfile and example Compose deployment.
+- CI (Ruff, Mypy, Pytest, Docker build) and security workflows (Gitleaks,
+  pip-audit, Bandit, Trivy, SBOM); Dependabot.

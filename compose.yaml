@@ -1,0 +1,38 @@
+# Example deployment. Binds to localhost only; put a TLS-terminating reverse proxy
+# in front of it if you need access from other machines (see docs/CONFIGURATION.md).
+services:
+  immich-memories:
+    image: ghcr.io/dr3as/immich-memories:latest
+    build: .
+    container_name: immich-memories
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      IMMICH_MEMORIES_IMMICH_URL: ${IMMICH_MEMORIES_IMMICH_URL:?set IMMICH_MEMORIES_IMMICH_URL in .env}
+      IMMICH_MEMORIES_IMMICH_API_KEY_FILE: /run/secrets/immich_api_key
+      IMMICH_MEMORIES_TIMEZONE: ${IMMICH_MEMORIES_TIMEZONE:-UTC}
+    secrets:
+      - immich_api_key
+    volumes:
+      - immich-memories-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1g
+          pids: 256
+
+secrets:
+  immich_api_key:
+    file: ./secrets/immich_api_key
+
+volumes:
+  immich-memories-data:

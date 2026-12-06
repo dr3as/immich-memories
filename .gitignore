@@ -5,3 +5,10 @@ venv/
 .env
 *.log
 .DS_Store
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+/data/
+/secrets/
+.env.*
+!.env.example

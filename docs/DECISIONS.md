@@ -1,0 +1,154 @@
+# Architecture decisions
+
+Lightweight ADR log. Each entry: context, alternatives, decision, rationale, security
+implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
+**Accepted**, **Superseded**. Only the project owner moves an ADR to *Accepted*.
+
+---
+
+## ADR-0001 – Modular monolith with server-rendered UI
+
+- **Status:** Proposed
+- **Context:** Single maintainer, self-hosted on modest hardware, privacy rules forbid
+  CDNs.
+- **Alternatives:** SPA (React) + API; microservices; Django.
+- **Decision:** One FastAPI process, Jinja2 + HTMX, self-hosted static assets.
+- **Rationale:** No Node build chain, small attack surface, easy to run on a Raspberry
+  Pi or NAS.
+- **Security:** Strict CSP is achievable (no inline scripts); fewer moving parts.
+- **Trade-offs:** Less rich client-side interactivity; HTMX must be vendored and
+  updated manually.
+- **Reconsider if:** UI needs exceed what HTMX can reasonably do.
+
+## ADR-0002 – Read-only Immich client with operation allowlist
+
+- **Status:** Proposed
+- **Context:** Search uses `POST`; method-based "read-only" rules are insufficient.
+- **Decision:** The client exposes typed methods only; each maps to an entry in a
+  static allowlist of `(method, path template)`. A generic request function refuses
+  anything not on the list before any I/O. Redirects are disabled. Base URL fixed at
+  startup.
+- **Security:** Prevents accidental writes and SSRF via the client; test suite
+  asserts the allowlist matches `docs/IMMICH_API.md`.
+- **Trade-offs:** Adding an endpoint requires a code + doc change (intended).
+- **Reconsider if:** never, without owner approval.
+
+## ADR-0003 – In-process jobs, image work in a resource-limited subprocess pool
+
+- **Status:** Proposed
+- **Alternatives:** Celery/RQ + Redis; threads only.
+- **Decision:** `asyncio` job manager with a concurrency limit; Pillow work in a
+  `ProcessPoolExecutor` whose workers set `RLIMIT_AS` and `RLIMIT_CPU`.
+- **Rationale:** Isolation against decoder crashes and bombs without extra services.
+- **Trade-offs:** Jobs are lost on restart (marked failed at startup and cleaned up).
+- **Reconsider if:** multi-instance deployment is required.
+
+## ADR-0004 – Month matching on `localDateTime`
+
+- **Status:** Proposed
+- **Context:** Immich `takenAt` filter compares `fileCreatedAt` (UTC). "December" is a
+  local-time concept.
+- **Decision:** Query UTC windows widened by ±14 h per year, then filter by the month
+  of `localDateTime` in the application. Assets without `localDateTime` are skipped and
+  counted.
+- **Trade-offs:** Slight over-fetch at month edges.
+- **Reconsider if:** Immich adds a server-side filter on local date parts.
+
+## ADR-0005 – Minimum supported Immich version 3.2.0
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Context:** The `filter` search API (with `personIds.any`, `or`, nullable
+  `trashedAt`, cursor pagination) exists from v3.2.0. Older versions only have legacy
+  fields where `personIds` means AND.
+- **Alternatives:** Also support ≤ 3.1 via legacy fields and one search per person.
+- **Decision:** Support ≥ 3.2.0 only.
+- **Rationale:** One code path, fewer requests, the legacy fields are deprecated.
+- **Trade-offs:** Users on older Immich must upgrade.
+- **Reconsider if:** many users report being stuck on older versions.
+
+## ADR-0006 – Local user accounts with default admin login
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Alternatives considered:** single admin with one-time setup token; no auth (rely
+  on proxy); OIDC.
+- **Decision:**
+  - Authentication is required. Accounts are stored locally (Argon2id hashes in
+    SQLite).
+  - On first start a default account **`admin` / `admin`** exists. Its username and
+    password can be changed.
+  - Additional user accounts can be created (and removed) from the UI.
+- **Assumptions (change if wrong):**
+  - Two roles: *admin* (manages users and application settings) and *user* (search,
+    review, export). The default account is an admin; the last admin cannot be
+    deleted or demoted.
+  - All users share the same Immich connection, settings, exclusions and export
+    profiles. Independent per-user profiles remain "Future functionality".
+  - Users only see and download their own export jobs.
+- **Security implications:** A well-known default password is a takeover risk if the
+  UI is reachable before it is changed. Mitigations: localhost-only binding in the
+  example deployment; a persistent warning banner while the default password is in
+  use; login rate limiting; the container log warns on every start while the default
+  password is unchanged.
+- **Forced password change (owner, 2026-12-06):** while the default password is in
+  use, a login yields a *password-change-only* session: every route except
+  "change password" and "log out" is refused until the password is changed. This
+  must be in place before any photo route ships.
+- **Operational rule:** the first login and password change must happen locally
+  (the example deployment binds to `127.0.0.1`). Remote access through a reverse
+  proxy or VPN must not be enabled until the default password has been changed.
+  Warnings and rate limits alone do not prevent a first successful login with a
+  known password.
+- **Reconsider if:** the app is commonly exposed beyond localhost, or OIDC is
+  requested.
+
+## ADR-0007 – Database migrations
+
+- **Status:** Open (issue #7)
+- **Options:** Alembic + SQLAlchemy Core; a tiny ordered-SQL-file runner using
+  `sqlite3` and `PRAGMA user_version`.
+- **Leaning:** the tiny runner — standard library only, the schema is small. To be
+  decided in issue #7.
+
+## ADR-0009 – Include partner-shared photos
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Context:** Immich search returns the key owner's assets and assets shared with
+  them by partners.
+- **Decision:** Partner photos are included in discovery. No extra filter is applied.
+- **Rationale:** Family photos are often taken on a partner's phone.
+- **Constraints (verified in source, v3.2.0–v3.4.2):** only partners that the key
+  owner has enabled in their timeline are searched; a partner photo only matches if
+  a visible face is linked to a selected person group.
+- **Trade-offs:** Exclusions and duplicates must handle assets owned by another
+  Immich user (keyed by asset ID, which is globally unique).
+
+## ADR-0010 – Edited or original version is user-selectable
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** The user chooses whether exports use the edited version (Immich
+  `edited=true`) or the original. Default: edited when an edit exists, since that is
+  what Immich shows.
+- **Placement:** an option on the export profile, overridable per export
+  (implementation detail, to be confirmed in #14/#15).
+
+## ADR-0011 – Metadata preservation chosen in Settings
+
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** A Settings page lets the user choose which metadata to keep in
+  exported JPEGs. Default: strip all metadata. Choices are per category, at least:
+  capture date/time, camera information, GPS location. GPS is shown with a clear
+  privacy warning.
+- **Security implications:** Default protects location privacy; keeping GPS is an
+  explicit, informed choice.
+- **Snapshot:** an export job stores a copy of the metadata choices (and profile)
+  that were active when it started; changing Settings later does not affect it.
+- **Note:** Replaces the per-profile "metadata preservation preference" in
+  PROJECT_PLAN §5 with a global setting (§5 updated accordingly). Independent of the
+  edited/original choice (ADR-0010).
+
+## ADR-0008 – Tooling: uv, Ruff, Mypy (strict), Bandit, pip-audit
+
+- **Status:** Proposed
+- **Decision:** `uv` with a committed `uv.lock`; Ruff for lint + format (including
+  `S` security rules); Mypy in strict mode; Bandit and pip-audit in CI.
+- **Rationale:** Fast, reproducible, all open source, no SaaS accounts needed.
