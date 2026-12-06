@@ -32,16 +32,20 @@ No secrets or private user information.
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | All files formatted |
 | `uv run mypy` | Success: no issues (strict) |
-| `uv run pytest` | 23 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
+| `uv run pytest` | 26 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
 | `uv run bandit -r app` | No issues |
 | `uv run pip-audit --strict` | No known vulnerabilities |
 
-**Not executed locally:** Docker build, container smoke test, Gitleaks, Trivy and
-the GitHub Actions workflows themselves (Docker is not installed on the dev
-machine). They run for the first time in CI on PR #25.
+**Not executed locally:** Docker build, container smoke test, Gitleaks and Trivy
+(Docker is not installed on the dev machine). They run in CI on PR #25. The first
+CI run failed Trivy on 7 fixable HIGH Debian CVEs (openssl, zstd) in the pinned
+base image; fixed by `apt-get upgrade` in the runtime stage. See the PR checks for
+the current status.
 
 ## Known failures / warnings
 
+- `opentelemetry-api` is a runtime dependency of FastAPI 0.165. It is inert without
+  an SDK; a security test guards against telemetry backends being installed.
 - Starlette warns that using `httpx` with `starlette.testclient` is deprecated.
   Harmless for now; revisit when choosing the HTTP client in #4.
 

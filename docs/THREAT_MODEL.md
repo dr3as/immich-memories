@@ -105,7 +105,8 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Compromised GitHub Action | Actions pinned to commit SHAs, least-privilege `permissions`, `persist-credentials: false` |
 | Secret leakage in repo | Gitleaks in CI, `.gitignore` for `.env`/`secrets/` |
 | Publishing from untrusted PRs | Publish workflow only on tags/main; no secrets on `pull_request` from forks |
-| Base image vulnerabilities | Digest-pinned slim image, Trivy scan, Dependabot for Docker |
+| Base image vulnerabilities | Digest-pinned slim image, `apt-get upgrade` at build time, Trivy scan (fails on fixable HIGH/CRITICAL), Dependabot for Docker |
+| Telemetry via dependencies | FastAPI pulls in `opentelemetry-api`, which is a no-op without SDK/exporter; `tests/security/test_no_telemetry.py` fails if an SDK, exporter or similar backend is installed |
 
 ### 4.8 Container
 
