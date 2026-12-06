@@ -10,8 +10,7 @@ No secrets or private user information.
 - **Active milestone:** v0.1.0 – Foundation
 - **Current branch:** `chore/project-foundation`
 - **Pull request:** #25 "Project foundation: docs, dev environment, CI and backlog"
-  (open; reviewed by Codex, review findings addressed; awaiting re-review and owner
-  merge)
+  (open; two Codex review rounds, all findings addressed; awaiting owner merge)
 - **Related issues:** closes #1, #2; partially addresses #3 and #18
 
 ## Recently completed
@@ -37,6 +36,17 @@ No secrets or private user information.
       artifact); publishing marked as planned.
   11. API contract details (`assets.items`/`nextCursor`, optional fields, v4 UUIDs,
       year+month check, public routes without key).
+- Codex re-review (findings A–F) addressed:
+  - A: URL parser errors replaced by fixed messages (`urlsplit` echoed credentials);
+    secret-file errors name the setting, not the path; only validator messages are
+    rendered, other Pydantic errors become "invalid value (<type>)".
+  - B: `?`, `#`, backslash and empty port rejected; IPv6 and path prefixes kept.
+  - C: Trivy gate runs last so SBOM and advisory report are always uploaded.
+  - D: required-but-nullable fields (`nextCursor`, `width`, `height`, …) documented;
+    missing `nextCursor` is a schema error.
+  - E: CI collects Compose logs (stdout+stderr) in a checked step, always cleans up,
+    and bounds the invalid-config test with a timeout.
+  - F: #4 and #9 bodies updated; first-login docs marked as planned.
 
 ## Tests actually executed (locally, Raspberry Pi 5 / arm64, Python 3.13.5)
 
@@ -45,7 +55,7 @@ No secrets or private user information.
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | All files formatted |
 | `uv run mypy` | Success: no issues (strict) |
-| `uv run pytest` | 49 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
+| `uv run pytest` | 63 passed, 1 warning (Starlette deprecation of `httpx` in TestClient) |
 | `uv run bandit -r app` | No issues |
 | `uv run pip-audit --strict` | No known vulnerabilities |
 
@@ -54,9 +64,11 @@ dev machine). See the checks on PR #25 for their current status.
 
 ## Known failures / warnings
 
-- In Codex's sandbox, `tests/unit/test_main.py` hung in Starlette's `TestClient`
-  (AnyIO blocking portal). It passes locally and in CI; cause not established,
-  likely sandbox-specific. Re-check if it reproduces elsewhere.
+- In Codex's sandbox, `tests/unit/test_main.py` hangs in Starlette's `TestClient`.
+  Cause found by Codex: the sandbox denies Unix `socketpair` sends
+  (`PermissionError`), which asyncio needs for cross-thread wake-ups in AnyIO's
+  blocking portal. Environment-specific; passes locally and in CI. In that sandbox
+  run `pytest -k 'not healthz and not security_headers and not api_docs_disabled'`.
 - `opentelemetry-api` is a runtime dependency of FastAPI 0.165. It is inert without
   an SDK; a security test guards against telemetry backends being installed.
 - Starlette warns that using `httpx` with `starlette.testclient` is deprecated.
@@ -91,7 +103,8 @@ dev machine). See the checks on PR #25 for their current status.
 
 ## Recommended next task
 
-1. **Codex:** re-review PR #25 against your earlier findings; do not merge.
+1. **Owner:** merge PR #25 if satisfied (optionally after a final Codex check of
+   A–F).
 2. After merge: **#4 Read-only Immich API client** on `feat/4-immich-client`
    (include a v3.2.0 version fixture without `featureLevel`), followed by #7, #5
    and #6.

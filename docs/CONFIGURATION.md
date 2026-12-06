@@ -43,7 +43,7 @@ permissions (see [IMMICH_API.md](IMMICH_API.md)):
 
 Do not use a key with the `all` permission or an admin account's key.
 
-## First login (implemented in #6)
+## First login (planned in #6, not implemented yet)
 
 The first start creates the account `admin` with password `admin` (ADR-0006). The
 first login only allows changing the password; nothing else is accessible until it is

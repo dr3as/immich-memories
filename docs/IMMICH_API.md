@@ -94,9 +94,11 @@ POST /api/search/metadata
 ```
 
 The response is `SearchResponseDto`; assets are in `assets.items` and the next page
-token in `assets.nextCursor`. Follow-up pages send the same body plus
-`"cursor": "<assets.nextCursor>"` until `nextCursor` is null or absent. `size` is
-1–1000 (default 250).
+token in `assets.nextCursor`. `nextCursor` is **required but nullable** (3.2.0 and
+3.4.2): `null` ends pagination, while a **missing** `nextCursor` is a schema error
+and must fail the search rather than silently truncate results. Follow-up pages send
+the same body plus `"cursor": "<assets.nextCursor>"`. `size` is 1–1000
+(default 250). Contract tests (#4) cover both cases.
 
 ### Why each filter is set explicitly
 
@@ -141,13 +143,19 @@ How this behaves in practice must be confirmed with fixtures in #9 and live in #
 
 From `AssetResponseDto`.
 
-Required in the spec: `id`, `type`, `visibility`, `isTrashed`, `localDateTime`,
-`fileCreatedAt`, `checksum` (base64 SHA-1, used for exact duplicate detection),
-`width`, `height`, `isEdited`, `ownerId`.
+Three kinds of fields, modelled differently:
 
-Optional (must be modelled as optional): `originalMimeType`, `people` (only with
-`withPeople: true`), `duplicateId` (Immich's own duplicate grouping, may be used as
-a hint), `stack`.
+- **Required, non-null:** `id`, `type`, `visibility`, `isTrashed`, `localDateTime`,
+  `fileCreatedAt`, `checksum` (base64 SHA-1, used for exact duplicate detection),
+  `isEdited`, `ownerId`.
+- **Required but nullable** (key must be present, value may be `null`): `width`,
+  `height`, `duration`, `thumbhash`.
+- **Optional** (key may be absent): `originalMimeType`, `people` (only with
+  `withPeople: true`), `duplicateId` (Immich's own duplicate grouping, may be used as
+  a hint), `stack`.
+
+In `SearchAssetResponseDto`, `nextCursor` (and the deprecated `nextPage`) are
+required but nullable.
 
 The client validates responses with Pydantic models that ignore unknown fields
 and fail clearly on missing required ones.
