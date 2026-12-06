@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from fastapi import FastAPI, Request, Response
 
 from app import __version__
+from app.config import Settings, load_settings
 
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
@@ -24,7 +25,16 @@ SECURITY_HEADERS: dict[str, str] = {
 }
 
 
-def create_app() -> FastAPI:
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the application.
+
+    Configuration is loaded and validated here, so a malformed setting or an
+    unreadable secret stops startup instead of hiding behind a green health check.
+    Run with ``uvicorn --factory app.main:create_app``.
+    """
+    if settings is None:
+        settings = load_settings()
+
     app = FastAPI(
         title="Immich Memories",
         version=__version__,
@@ -33,6 +43,7 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None,
     )
+    app.state.settings = settings
 
     @app.middleware("http")
     async def security_headers(
@@ -49,6 +60,3 @@ def create_app() -> FastAPI:
         return {"status": "ok"}
 
     return app
-
-
-app = create_app()

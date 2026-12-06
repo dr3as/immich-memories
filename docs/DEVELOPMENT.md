@@ -23,7 +23,7 @@ uv run mypy                    # strict type checking
 uv run pytest                  # tests
 uv run bandit -r app           # static security analysis
 uv run pip-audit --strict      # known-vulnerability check of dependencies
-uv run uvicorn app.main:app --reload --port 8080
+uv run uvicorn --factory app.main:create_app --reload --port 8080
 ```
 
 Run the first four before every push; CI runs the same commands.
@@ -58,7 +58,7 @@ no direct commits to `main`.
 
 ```bash
 mkdir -p secrets && printf '%s' 'your-immich-api-key' > secrets/immich_api_key
-chmod 600 secrets/immich_api_key
+sudo chown 10001:10001 secrets/immich_api_key && sudo chmod 0400 secrets/immich_api_key
 cp .env.example .env   # set IMMICH_MEMORIES_IMMICH_URL
 docker compose up --build
 ```

@@ -1,5 +1,7 @@
+import pytest
 from fastapi.testclient import TestClient
 
+from app.config import ConfigError
 from app.main import SECURITY_HEADERS, create_app
 
 
@@ -31,3 +33,22 @@ def test_api_docs_disabled() -> None:
     client = _client()
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
+
+
+def test_startup_fails_on_invalid_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_TIMEZONE", "Not/AZone")
+    with pytest.raises(ConfigError, match="IMMICH_MEMORIES_TIMEZONE"):
+        create_app()
+
+
+def test_startup_fails_on_unreadable_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_IMMICH_API_KEY_FILE", "/nonexistent/immich_api_key")
+    with pytest.raises(ConfigError, match="Cannot read secret file"):
+        create_app()
+
+
+def test_healthz_reveals_no_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_IMMICH_URL", "https://immich.example.lan")
+    response = TestClient(create_app()).get("/healthz")
+    assert response.json() == {"status": "ok"}
+    assert "immich.example.lan" not in response.text

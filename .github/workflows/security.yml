@@ -59,9 +59,27 @@ jobs:
           push: false
           load: true
           tags: immich-memories:scan
-      - name: Trivy image scan
+      - name: Trivy advisory report (includes unfixed, never fails)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          image-ref: immich-memories:scan
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false
+          exit-code: "0"
+          format: table
+          output: trivy-advisory.txt
+      - name: Publish advisory report to job summary
+        run: |
+          {
+            echo "## Trivy advisory report (HIGH/CRITICAL, including unfixed)"
+            echo '```'
+            cat trivy-advisory.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Trivy gate (fixable HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          skip-setup-trivy: true
           image-ref: immich-memories:scan
           severity: HIGH,CRITICAL
           ignore-unfixed: true
@@ -73,9 +91,11 @@ jobs:
           format: cyclonedx
           output: sbom.cdx.json
           skip-setup-trivy: true
-      - name: Upload SBOM
+      - name: Upload SBOM and advisory report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sbom
-          path: sbom.cdx.json
+          name: sbom-and-trivy-report
+          path: |
+            sbom.cdx.json
+            trivy-advisory.txt
           retention-days: 30

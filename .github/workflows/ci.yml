@@ -62,3 +62,29 @@ jobs:
           done
           docker logs im
           exit 1
+      - name: Compose smoke test with synthetic secret
+        env:
+          IMMICH_MEMORIES_IMMICH_URL: https://immich.example.invalid
+          SYNTHETIC_KEY: ci-synthetic-key-not-real
+        run: |
+          mkdir -p secrets
+          # Same ownership/permissions as documented in docs/CONFIGURATION.md.
+          printf '%s' "$SYNTHETIC_KEY" > secrets/immich_api_key
+          sudo chown 10001:10001 secrets/immich_api_key
+          sudo chmod 0400 secrets/immich_api_key
+          docker compose up -d --build --wait --wait-timeout 60
+          curl -fsS http://127.0.0.1:8080/healthz
+          if docker compose logs | grep -F "$SYNTHETIC_KEY"; then
+            echo "Synthetic key leaked into logs" >&2
+            exit 1
+          fi
+          docker compose down -v
+      - name: Container refuses to start with invalid configuration
+        run: |
+          set +e
+          docker run --rm -e IMMICH_MEMORIES_TIMEZONE=Not/AZone immich-memories:ci > out.log 2>&1
+          status=$?
+          set -e
+          cat out.log
+          test "$status" -ne 0
+          grep -q "Invalid configuration" out.log
