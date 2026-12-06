@@ -152,3 +152,20 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Decision:** `uv` with a committed `uv.lock`; Ruff for lint + format (including
   `S` security rules); Mypy in strict mode; Bandit and pip-audit in CI.
 - **Rationale:** Fast, reproducible, all open source, no SaaS accounts needed.
+
+## ADR-0012 – Bound Immich downloads before returning media
+
+- **Status:** Proposed
+- **Context:** Thumbnails and originals can be large or fail after some bytes
+  arrive. The initial consumers need complete media for image processing.
+- **Alternatives:** Yield chunks directly to consumers, or stream to temporary
+  files and hand off the path.
+- **Decision:** Read response chunks under a configurable per-response limit and
+  return bytes only after a complete successful attempt. Ask for identity encoding
+  and reject compressed bodies. Limit the number of concurrent requests per client.
+- **Rationale:** Consumers see a complete result or a typed failure. Retries cannot
+  duplicate previously returned bytes. The client creates no temporary photo files.
+- **Trade-offs:** A successful response is held in memory. Callers must also bound
+  how many finished buffers they retain.
+- **Reconsider if:** Export workloads need larger downloads or direct streaming to
+  a scoped temporary file.

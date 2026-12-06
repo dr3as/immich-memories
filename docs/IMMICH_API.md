@@ -66,6 +66,28 @@ Redirects are never followed.
 connection test to compare granted permissions with the list above without trial
 requests.
 
+## Client usage
+
+`app.services.immich.ImmichClient` takes validated Settings and is an async
+context manager. `server_version()` returns a version with a `supported` property.
+`iter_search_pages(SearchFilter(...))` checks the version once per client and
+yields validated asset pages. Pass date windows and people in the filter. The
+client supplies the image, timeline and non-trashed predicates. `people()` returns
+an individual page, while `iter_people()` follows the pagination flags.
+
+The client uses a verified TLS context, an optional private CA and no ambient
+proxy configuration. Calls have phase and attempt deadlines, with a maximum of
+four simultaneous requests per client. Up to three attempts are made for connect
+errors, timeouts, 429 and 502–504, with exponential backoff, jitter and a
+15-second cap on Retry-After. No redirects are followed. Error messages are
+derived from status or schema type, without including upstream response data.
+
+Media reads check the byte limit incrementally and expose bytes only after the
+response finishes successfully. A failed attempt cannot expose partial media.
+See [CONFIGURATION.md](CONFIGURATION.md) for the limit. The client asks for
+identity encoding and refuses compressed responses, so content decoding cannot
+expand the buffered body past the limit. JSON responses have a 16 MiB limit.
+
 ## Search strategy
 
 ### Request
@@ -149,7 +171,7 @@ Three kinds of fields, modelled differently:
   `fileCreatedAt`, `checksum` (base64 SHA-1, used for exact duplicate detection),
   `isEdited`, `ownerId`.
 - **Required but nullable** (key must be present, value may be `null`): `width`,
-  `height`, `duration`, `thumbhash`.
+  `height`, `duration` (integer milliseconds), `thumbhash`.
 - **Optional** (key may be absent): `originalMimeType`, `people` (only with
   `withPeople: true`), `duplicateId` (Immich's own duplicate grouping, may be used as
   a hint), `stack`.
