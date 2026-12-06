@@ -1,6 +1,8 @@
 import ast
 from pathlib import Path
 
+from sqlalchemy import Boolean
+
 from app.database.schema import metadata
 
 
@@ -9,6 +11,9 @@ def test_no_secret_columns_besides_password_hash() -> None:
     for table in metadata.tables.values():
         for column in table.columns:
             if (table.name, column.name) == ("users", "password_hash"):
+                continue
+            if (table.name, column.name) == ("users", "must_change_password"):
+                assert isinstance(column.type, Boolean)
                 continue
             assert not any(word in column.name.lower() for word in forbidden), column.name
 
