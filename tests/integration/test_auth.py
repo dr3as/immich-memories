@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
+import anyio.to_thread
 import httpx
 import pytest
 import sqlalchemy as sa
@@ -41,6 +42,13 @@ def sandbox_thread_wakeup(monkeypatch: pytest.MonkeyPatch) -> None:
                 return function(*args, **kwargs)
 
             monkeypatch.setattr(asyncio, "to_thread", inline)
+
+            async def inline_anyio[T](
+                function: Callable[..., T], *args: object, **options: object
+            ) -> T:
+                return function(*args)
+
+            monkeypatch.setattr(anyio.to_thread, "run_sync", inline_anyio)
 
 
 def _app(path: Path, **values: object) -> FastAPI:

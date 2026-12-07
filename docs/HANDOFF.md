@@ -39,7 +39,7 @@ No secrets or private user information.
 
 Used the previous cached environment with `UV_NO_SYNC=1`. The auth integration
 tests use HTTPX ASGITransport and the FastAPI lifespan directly. In the sandbox,
-they can invoke Argon2 inline if socketpair wakeups are unavailable. Use the
+they run the actual worker functions inline when socketpair wakeups are unavailable. Use the
 documented filter above for the existing TestClient cases. Run the full suite and
 the audit after generating the lock. The Docker and Compose jobs also need the
 new frozen lock.

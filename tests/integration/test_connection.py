@@ -360,6 +360,7 @@ def test_lifespan_records_unexpected_failure(
 
         monkeypatch.setattr("app.main.check_connection", fail)
         app = create_app(_settings(tmp_path))
+        caplog.clear()
         async with asyncio.timeout(5), app.router.lifespan_context(app):
             await attempted.wait()
             assert app.state.connection_report.status is Status.ERROR
