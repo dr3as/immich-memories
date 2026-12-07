@@ -235,6 +235,12 @@ _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _PEOPLE = {("GET", "/people"), ("POST", "/people"), ("GET", "/people/{person_id}/thumbnail")}
 _REVIEW = {
+    ("GET", "/profiles"),
+    ("POST", "/profiles"),
+    ("POST", "/profiles/{profile_id}"),
+    ("POST", "/profiles/{profile_id}/delete"),
+    ("GET", "/settings"),
+    ("POST", "/settings"),
     ("GET", "/exclusions"),
     ("POST", "/exclusions/{asset_id}/restore"),
     ("POST", "/review/items/{asset_id}/exclude"),
@@ -293,7 +299,9 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
     private_paths = {
         (
             method,
-            path.replace("{person_id}", str(UUID(int=1))).replace("{asset_id}", str(UUID(int=1))),
+            path.replace("{person_id}", str(UUID(int=1)))
+            .replace("{asset_id}", str(UUID(int=1)))
+            .replace("{profile_id}", "1"),
         )
         for method, path in _PRIVATE
     }
@@ -1823,5 +1831,54 @@ def test_permanent_exclusion_restore_and_owner_scope(
             ).status_code == 303
             assert (await _search_gallery(first)).status_code == 303
             assert asset in _ids(await first.get("/review"))
+
+    asyncio.run(run())
+
+
+def test_export_profiles_and_metadata_are_per_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _gallery_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as first, _client(app) as other:
+            await _login(first)
+            await _change(first, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            page = await first.get("/profiles")
+            fields = {
+                "csrf_token": _csrf(page),
+                "name": "Synthetic frame",
+                "resolution": "800x480",
+                "jpeg_quality": "90",
+                "resize_mode": "blur",
+                "background_color": "#112233",
+                "prefer_edited": "yes",
+            }
+            assert (
+                await first.post("/profiles", headers=_browser(page), data=fields)
+            ).status_code == 303
+            assert "Synthetic frame" in (await first.get("/profiles")).text
+            theirs = await other.get("/profiles")
+            assert "Synthetic frame" not in theirs.text
+            assert (
+                await other.post(
+                    "/profiles/1/delete",
+                    headers=_browser(theirs),
+                    data={"csrf_token": _csrf(theirs)},
+                )
+            ).status_code == 404
+            settings_page = await first.get("/settings")
+            assert (
+                await first.post(
+                    "/settings",
+                    headers=_browser(settings_page),
+                    data={"csrf_token": _csrf(settings_page), "keep_camera": "yes"},
+                )
+            ).status_code == 303
+            assert 'name="keep_camera" value="yes" checked' in (await first.get("/settings")).text
+            assert (
+                'name="keep_camera" value="yes" checked' not in (await other.get("/settings")).text
+            )
 
     asyncio.run(run())

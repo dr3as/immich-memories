@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Export metadata settings</h1>
+<p><a href="/">Home</a> · <a href="/profiles">Export profiles</a></p>
+<form method="post" action="/settings">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label><input type="checkbox" name="keep_capture_datetime" value="yes"{{ ' checked' if choices.keep_capture_datetime }}> Keep capture date and time</label>
+  <label><input type="checkbox" name="keep_camera" value="yes"{{ ' checked' if choices.keep_camera }}> Keep camera make and model</label>
+  <label><input type="checkbox" name="keep_gps" value="yes"{{ ' checked' if choices.keep_gps }}> Keep GPS location</label>
+  <p>Anyone who receives an exported photo can read any location you keep.</p>
+  <button type="submit">Save settings</button>
+</form>
+{% endblock %}

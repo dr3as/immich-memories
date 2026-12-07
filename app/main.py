@@ -17,6 +17,7 @@ from app.core.admin_web import admin_router
 from app.core.auth import Auth
 from app.core.auth_web import AuthWeb
 from app.core.people_web import people_router
+from app.core.profiles_web import profiles_router
 from app.core.review_web import review_router
 from app.database import create_database_engine, initialize_database
 from app.services.connection import ConnectionReport, check_connection, log_report
@@ -152,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     web.install(app)
     app.include_router(admin_router(web))
     app.include_router(people_router(web, engine))
+    app.include_router(profiles_router(web, engine))
     app.include_router(review_router(web, settings, engine))
     if settings.trusted_proxies:
         app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxies)
