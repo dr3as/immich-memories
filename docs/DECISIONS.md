@@ -88,6 +88,10 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   example deployment; a persistent warning banner while the default password is in
   use; login rate limiting; the container log warns on every start while the default
   password is unchanged.
+- **Banner visibility (owner):** The login banner is limited to effective
+  loopback client addresses (`127.0.0.1` and `::1`) after trusted-proxy
+  handling. Signed-in administrators see the banner from any client IP. The
+  startup log warning also remains.
 - **Forced password change (owner, 2026-12-06):** while the default password is in
   use, a login yields a *password-change-only* session: every route except
   "change password" and "log out" is refused until the password is changed. This

@@ -103,9 +103,11 @@ password themselves.
 
 Use 12–1024 characters for a replacement password. It must differ from the
 current password, the default password and the username. There are no
-composition rules. Login attempts are limited to five per client IP and
-normalized username and 60 globally in each 60-second window. The counters are
-per process and reset on restart.
+composition rules. The app allows five attempts per client IP and normalized
+username in a 60-second window. A successful login or current-password
+verification clears that pair's counter. The global ceiling of 60 admitted
+attempts per window still counts successes. These limits cover sign-in and
+self-service account changes, are per process and reset on restart.
 
 ## Manage application users
 
@@ -120,8 +122,10 @@ delete their own account when another administrator exists. Deletion then signs
 them out. An account with export jobs can be deleted once its files and jobs are
 removed.
 
-The login page and signed-in administrator pages show a warning when a startup
-check found an admin whose password was still `admin` and that same account,
+The login page shows the default-password warning only to clients whose
+effective IP address is `127.0.0.1` or `::1` after trusted-proxy handling.
+Signed-in administrators can see it from any address. The warning appears
+when startup found an admin whose password was still `admin` and that same account,
 username and password are still present with the admin role. Changing or
 resetting the password, renaming or deleting the account, or demoting it clears
 the warning when no other matching account remains.
@@ -179,8 +183,8 @@ idle timeouts, the refresh interval is half the idle timeout if that is less
 than a minute. An idle session can expire up to one refresh interval earlier
 than its most recent request would imply. Absolute expiry is unaffected.
 
-A sustained attacker can saturate the global login limit and temporarily block
-other login attempts until the current window resets.
+A sustained attacker can saturate the global limit and temporarily block
+logins and self-service account changes until the current window resets.
 
 ## Resource limits
 
