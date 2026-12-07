@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import pytest
 
 if TYPE_CHECKING:
-    from playwright.sync_api import ConsoleMessage, Error, Page
+    from playwright.sync_api import ConsoleMessage, Error, Page, Response
 
 
 def _grid_order(page: Page) -> list[str]:
@@ -26,6 +27,7 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     console_errors: list[str] = []
     page_errors: list[str] = []
     csp_violations: list[str] = []
+    failed_responses: list[str] = []
 
     def on_console(message: ConsoleMessage) -> None:
         text = message.text
@@ -44,6 +46,12 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     def on_page_error(error: Error) -> None:
         page_errors.append(str(error))
 
+    def on_response(response: Response) -> None:
+        if response.status >= 400:
+            path = urlsplit(response.url).path
+            failed_responses.append(f"{response.request.method} {path} {response.status}")
+
+    page.on("response", on_response)
     page.on("console", on_console)
     page.on("pageerror", on_page_error)
     page.add_init_script(
@@ -142,10 +150,13 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
         "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
     )
 
+    # Leaving the grid first avoids bringing lazy thumbnails into view during sign-out.
+    page.goto(f"{gallery_url}/")
     page.get_by_role("button", name="Sign out").click()
     expect(page).to_have_url(f"{gallery_url}/login")
     page.goto(f"{gallery_url}/review")
     expect(page).to_have_url(f"{gallery_url}/login")
-    assert not csp_violations, csp_violations
-    assert not console_errors, console_errors
-    assert not page_errors, page_errors
+    diagnostics = f"Failed HTTP responses: {failed_responses}"
+    assert not csp_violations, f"CSP violations: {csp_violations}\n{diagnostics}"
+    assert not console_errors, f"Console errors: {console_errors}\n{diagnostics}"
+    assert not page_errors, f"Page errors: {page_errors}\n{diagnostics}"
