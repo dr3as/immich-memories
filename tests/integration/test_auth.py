@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import socket
 from base64 import b64decode
@@ -31,6 +32,8 @@ from app.database.schema import (
     export_jobs,
     export_profiles,
     instance,
+    review_items,
+    review_runs,
     selected_people,
     sessions,
     settings,
@@ -40,6 +43,7 @@ from app.main import create_app
 from app.services.connection import ConnectionReport
 from app.services.identity import require_immich_identity
 from app.services.immich import _CONCURRENCY, ImmichClient, ImmichError, ImmichUnavailableError
+from app.services.review import clean_expired_reviews
 
 _INITIAL = "admin"
 _CHANGED = "a much longer synthetic passphrase"
@@ -230,7 +234,16 @@ def test_expired_sessions_are_deleted(tmp_path: Path, expiry: str) -> None:
 _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _PEOPLE = {("GET", "/people"), ("POST", "/people"), ("GET", "/people/{person_id}/thumbnail")}
-_PRIVATE = {("GET", "/")} | _RESTRICTED | _PEOPLE
+_REVIEW = {
+    ("GET", "/search"),
+    ("POST", "/search"),
+    ("GET", "/review"),
+    ("POST", "/review/selection"),
+    ("GET", "/review/items/{asset_id}"),
+    ("POST", "/review/items/{asset_id}"),
+    ("GET", "/review/items/{asset_id}/thumbnail"),
+}
+_PRIVATE = {("GET", "/")} | _RESTRICTED | _PEOPLE | _REVIEW
 _ORIGIN = "http://127.0.0.1:8080"
 _ADMIN = {
     ("GET", "/admin"),
@@ -275,7 +288,11 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
     assert mounts == ["/static"]
 
     private_paths = {
-        (method, path.replace("{person_id}", str(UUID(int=1)))) for method, path in _PRIVATE
+        (
+            method,
+            path.replace("{person_id}", str(UUID(int=1))).replace("{asset_id}", str(UUID(int=1))),
+        )
+        for method, path in _PRIVATE
     }
     admin_paths = {(method, path.replace("{user_id}", "1")) for method, path in _ADMIN}
 
@@ -1334,5 +1351,433 @@ def test_cancelled_initiator_does_not_cancel_shared_identity_refresh(
             assert all(response.status_code == 200 for response in await asyncio.gather(*waiters))
             assert (await client.get(url)).status_code == 200
             assert refreshes == 1
+
+    asyncio.run(run())
+
+
+_CSP = (
+    "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; "
+    "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+)
+
+
+def _gallery_asset(number: int) -> dict[str, object]:
+    capture = f"2024-01-01T00:{number // 60:02d}:{number % 60:02d}Z"
+    return {
+        "id": str(UUID(int=1000 + number, version=4)),
+        "ownerId": str(_DIRECTORY_ACCOUNT),
+        "type": "IMAGE",
+        "visibility": "timeline",
+        "isTrashed": False,
+        "localDateTime": capture,
+        "fileCreatedAt": capture,
+        "checksum": "synthetic-checksum",
+        "isEdited": False,
+        "width": 120,
+        "height": 80,
+        "duration": None,
+        "thumbhash": None,
+        "people": [
+            {"id": str(_PERSON_IDS[0]), "isHidden": False, "name": "Person <A>"},
+            {"id": str(_PERSON_IDS[1]), "isHidden": True, "name": "Person Hidden"},
+        ],
+    }
+
+
+class _GalleryServer:
+    def __init__(self, people: _PeopleServer) -> None:
+        self.people = people
+        self.assets = [_gallery_asset(index) for index in range(63, 0, -1)]
+        self.search_status = 200
+        self.mime = "image/png"
+        self.media = _PNG
+        self.calls: list[str] = []
+        self.sizes: list[str] = []
+        self.searches: list[dict[str, object]] = []
+        self.people_respond = people.respond
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        self.calls.append(path)
+        if path == "/api/server/version":
+            return httpx.Response(
+                200, json={"major": 3, "minor": 4, "patch": 2, "prerelease": None}
+            )
+        if path == "/api/search/metadata":
+            if self.search_status != 200:
+                return httpx.Response(self.search_status, content=b"private upstream detail")
+            self.searches.append(json.loads(request.content))
+            return httpx.Response(
+                200, json={"assets": {"items": self.assets, "nextCursor": None, "nextPage": None}}
+            )
+        if path.startswith("/api/assets/"):
+            assert path.endswith("/thumbnail")
+            UUID(path.split("/")[3])
+            self.sizes.append(request.url.params["size"])
+            return httpx.Response(200, content=self.media, headers={"content-type": self.mime})
+        return self.people_respond(request)
+
+
+def _gallery_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **values: object
+) -> tuple[FastAPI, _GalleryServer]:
+    app, people = _people_app(tmp_path, monkeypatch, **values)
+    gallery = _GalleryServer(people)
+    monkeypatch.setattr(people, "respond", gallery.respond)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                selected_people.insert().values(user_id=1, person_id=_PERSON_IDS[0], position=0)
+            )
+    finally:
+        engine.dispose()
+    return app, gallery
+
+
+def _ids(page: httpx.Response, field: str = "visible_id") -> list[str]:
+    return re.findall(rf'name="{field}" value="([^"]+)"', page.text)
+
+
+def _gallery_html(page: httpx.Response, status: int = 200) -> None:
+    assert page.status_code == status and page.headers["content-type"].startswith("text/html")
+    assert page.headers["content-security-policy"] == _CSP
+    assert "<script" not in page.text and "style=" not in page.text
+
+
+async def _search_gallery(client: httpx.AsyncClient, **overrides: str) -> httpx.Response:
+    page = await client.get("/search")
+    _gallery_html(page)
+    return await client.post(
+        "/search",
+        headers=_browser(page),
+        data={
+            "month": "1",
+            "start_year": "2024",
+            "end_year": "2024",
+            "exclude_current_year": "yes",
+            "csrf_token": _csrf(page),
+            **overrides,
+        },
+    )
+
+
+async def _selection(
+    client: httpx.AsyncClient,
+    page: httpx.Response,
+    action: str,
+    checked: list[str] | None = None,
+    *,
+    run_id: str | None = None,
+    **navigation: str,
+) -> httpx.Response:
+    target = str(page.url.copy_with(path="/review/selection"))
+    return await client.post(
+        target,
+        headers=_browser(page),
+        data={
+            "csrf_token": _csrf(page),
+            "run_id": run_id or _ids(page, "run_id")[0],
+            "action": action,
+            "visible_id": _ids(page),
+            "selected_id": checked or [],
+            **navigation,
+        },
+    )
+
+
+def test_review_paging_selection_sort_preview_and_user_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as user, _client(app) as other:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            search = await _search_gallery(user)
+            assert search.status_code == 303 and search.headers["location"] == "/review"
+            page1 = await user.get("/review")
+            page2 = await user.get("/review?page=2")
+            _gallery_html(page1)
+            _gallery_html(page2)
+            assert "63 of 63 selected" in page1.text and "Page 1 of 2" in page1.text
+            assert "Person &lt;A&gt;" in page1.text and "Person Hidden" not in page1.text
+            assert 'loading="lazy" width="120" height="80"' in page1.text
+            ids1, ids2 = _ids(page1), _ids(page2)
+            assert len(ids1) == 60 and len(ids2) == 3 and not set(ids1) & set(ids2)
+            assert (await _selection(user, page1, "save", ids1[1:])).status_code == 303
+            assert "62 of 63 selected" in (await user.get("/review?page=2")).text
+            deselected = await user.get("/review?filter=deselected&sort=oldest")
+            assert "1 shown by filter" in deselected.text and _ids(deselected) == ids1[:1]
+            ordered = await user.get("/review?sort=oldest&filter=selected")
+            assert _ids(ordered)[0] == ids2[-1] and "62 shown by filter" in ordered.text
+            item_url = f"/review/items/{ids1[1]}?sort=newest&filter=selected"
+            peek = await user.get(item_url)
+            _gallery_html(peek)
+            assert "size=preview" in peek.text and 'rel="next"' in peek.text
+            next_path = re.search(r'rel="next" href="([^"]+)"', peek.text)
+            assert next_path is not None
+            following = await user.get(next_path[1].replace("&amp;", "&"))
+            assert 'rel="prev"' in following.text
+
+            _gallery_html(await other.get("/review"), 404)
+            _gallery_html(await other.get(item_url), 404)
+            upstream = list(server.calls)
+            assert (await other.get(f"/review/items/{ids1[1]}/thumbnail")).status_code == 404
+            assert server.calls == upstream
+            other_search = await other.get("/search")
+            forge = await other.post(
+                "/review/selection",
+                headers=_browser(other_search),
+                data={
+                    "csrf_token": _csrf(other_search),
+                    "action": "save",
+                    "run_id": _ids(page1, "run_id")[0],
+                    "visible_id": ids1,
+                    "selected_id": [ids1[0]],
+                },
+            )
+            _gallery_html(forge, 404)
+            forward_forged = await _selection(user, page2, "save", [ids1[0]])
+            _gallery_html(forward_forged, 409)
+            assert "62 of 63 selected" in (await user.get("/review")).text
+            assert (await _selection(user, page2, "deselect_all")).status_code == 303
+            assert "0 of 63 selected" in (await user.get("/review?filter=selected")).text
+            assert (await _selection(user, page2, "select_all")).status_code == 303
+            assert "63 of 63 selected" in (await user.get("/review")).text
+            assert len(server.searches) == 1
+            _gallery_html(await user.get("/review?sort=custom"), 422)
+            assert (await user.post("/review/selection")).status_code == 403
+
+    asyncio.run(run())
+
+
+def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch, immich_max_download_bytes=len(_PNG))
+    seed_values = iter(UUID(int=i, version=4) for i in range(300, 310))
+    monkeypatch.setattr("app.services.review.uuid4", lambda: next(seed_values))
+    engine = create_database_engine(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as user:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            assert (await _search_gallery(user)).status_code == 303
+            random1 = await user.get("/review?sort=random")
+            random2 = await user.get("/review?sort=random&page=2")
+            original = _ids(random1) + _ids(random2)
+            assert len(set(original)) == 63
+            assert _ids(await user.get("/review?sort=random")) == _ids(random1)
+            assert _ids(await user.get("/review?sort=random&page=2")) == _ids(random2)
+            assert (await _selection(user, random1, "shuffle")).status_code == 303
+            shuffled = _ids(await user.get("/review?sort=random")) + _ids(
+                await user.get("/review?sort=random&page=2")
+            )
+            assert shuffled != original and set(shuffled) == set(original)
+            calls = list(server.calls)
+            assert (await user.get(f"/review/items/{_PERSON_IDS[0]}/thumbnail")).status_code == 404
+            assert (await user.get("/review/items/invalid/thumbnail")).status_code == 422
+            assert server.calls == calls
+
+            url = f"/review/items/{original[0]}/thumbnail"
+            image = await user.get(url + "?size=preview")
+            assert image.status_code == 200 and image.content == _PNG
+            assert image.headers["content-type"] == "image/png"
+            assert image.headers["cache-control"] == "private, max-age=300"
+            assert image.headers["x-content-type-options"] == "nosniff"
+            assert image.headers["vary"] == "Cookie" and server.sizes == ["preview"]
+            server.mime = "text/html"
+            server.media = b"private"
+            assert (await user.get(url)).json() == {"detail": "Could not load thumbnail."}
+            server.mime = "image/png"
+            server.media = _PNG + b"x"
+            assert (await user.get(url)).status_code == 502
+            server.assets = [_gallery_asset(200)]
+            assert (await _search_gallery(user)).status_code == 303
+            calls = list(server.calls)
+            assert (await user.get(url)).status_code == 404 and server.calls == calls
+            _gallery_html(await _selection(user, random1, "deselect_all"), 404)
+
+            with engine.begin() as db:
+                assert db.scalar(sa.select(sa.func.count()).select_from(review_runs)) == 1
+                assert db.scalar(sa.select(sa.func.count()).select_from(review_items)) == 1
+                db.execute(
+                    review_runs.update().values(created_at=datetime.now(UTC) - timedelta(hours=25))
+                )
+            _gallery_html(await user.get("/review"), 404)
+            clean_expired_reviews(engine)
+            with engine.connect() as db:
+                assert db.scalar(sa.select(review_runs.c.id)) is None
+                assert db.scalar(sa.select(review_items.c.asset_id)) is None
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
+def test_search_html_errors_and_result_cap_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch, discovery_max_results=1)
+
+    async def run() -> None:
+        async with _running(app) as user, _client(app) as other:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            _gallery_html(await _search_gallery(other), 422)
+            invalid = await _search_gallery(user, start_year="2024", end_year="2023")
+            _gallery_html(invalid, 422)
+            assert 'value="2023"' in invalid.text
+            assert (await user.post("/search")).status_code == 403
+            server.search_status = 403
+            unavailable = await _search_gallery(user)
+            _gallery_html(unavailable, 502)
+            assert "private upstream detail" not in unavailable.text
+            server.people.clock += 60
+            server.people.account = UUID(int=77, version=4)
+            _gallery_html(await _search_gallery(user), 503)
+            server.people.account = _DIRECTORY_ACCOUNT
+            server.search_status = 200
+            assert (await _search_gallery(user)).status_code == 303
+            page = await user.get("/review")
+            _gallery_html(page)
+            assert "Showing the newest 1 matching photo." in page.text
+
+    asyncio.run(run())
+
+
+def test_review_navigation_saves_page_and_validates_the_current_view(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as user:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            assert (await _search_gallery(user)).status_code == 303
+            page = await user.get("/review")
+            assert 'name="goto_page" value="2">Next page</button>' in page.text
+            assert "Save changes before opening a preview." in page.text
+            ids = _ids(page)
+            next_page = await _selection(user, page, "", ids[1:], goto_page="2")
+            assert next_page.status_code == 303
+            page2 = await user.get(next_page.headers["location"])
+            assert page2.url.params["page"] == "2"
+            assert "62 of 63 selected" in page2.text
+            previous = await _selection(user, page2, "", _ids(page2), goto_page="1")
+            page = await user.get(previous.headers["location"])
+            assert f'value="{ids[0]}" checked' not in page.text
+
+            invalid = await _selection(
+                user, page, "apply_view", [], target_sort="wrong", target_filter="deselected"
+            )
+            _gallery_html(invalid, 422)
+            assert "62 of 63 selected" in (await user.get("/review")).text
+            applied = await _selection(
+                user,
+                page,
+                "apply_view",
+                ids[2:],
+                target_sort="oldest",
+                target_filter="deselected",
+            )
+            assert applied.status_code == 303
+            filtered = await user.get(applied.headers["location"])
+            assert filtered.url.params["page"] == "1"
+            assert filtered.url.params["sort"] == "oldest"
+            assert "61 of 63 selected" in filtered.text and "2 shown by filter" in filtered.text
+            assert set(_ids(filtered)) == set(ids[:2])
+
+            stale = await user.get("/review?filter=selected")
+            updated = await _selection(user, filtered, "save", [ids[0]])
+            assert updated.status_code == 303
+            refused = await _selection(user, stale, "", [], goto_page="2")
+            _gallery_html(refused, 409)
+            assert "62 of 63 selected" in (await user.get("/review")).text
+
+            page = await user.get("/review")
+            oversized = await _selection(
+                user, page, "save", [asset for asset in ids if asset != ids[1]], goto_page="10000"
+            )
+            assert oversized.status_code == 303
+            last = await user.get(oversized.headers["location"], follow_redirects=True)
+            assert last.status_code == 200 and last.url.params["page"] == "2"
+            assert "62 of 63 selected" in last.text
+            assert len(server.searches) == 1
+
+    asyncio.run(run())
+
+
+def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                selected_people.insert().values(user_id=2, person_id=_PERSON_IDS[0], position=0)
+            )
+    finally:
+        engine.dispose()
+
+    async def run() -> None:
+        async with _running(app) as user, _client(app) as other:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            assert (await _search_gallery(user)).status_code == 303
+            gallery = await user.get("/review?filter=selected")
+            asset = _ids(gallery)[0]
+            target = f"/review/items/{asset}?filter=selected&sort=newest&page=1"
+            preview = await user.get(target)
+            _gallery_html(preview)
+            data = {
+                "csrf_token": _csrf(preview),
+                "run_id": _ids(preview, "run_id")[0],
+                "action": "deselect",
+            }
+            assert "Deselect this photo" in preview.text
+            assert (await user.post(target, data=data)).status_code == 403
+            toggle = await user.post(target, headers=_browser(preview), data=data)
+            assert toggle.status_code == 303
+            assert toggle.headers["location"].split("?")[0] == target.split("?")[0]
+            same = await user.get(toggle.headers["location"])
+            _gallery_html(same)
+            assert same.url.params["filter"] == "selected"
+            assert "Select this photo" in same.text and 'rel="next"' in same.text
+            assert len(_ids(await user.get("/review?filter=deselected"))) == 1
+
+            server.assets = [_gallery_asset(200)]
+            assert (await _search_gallery(other)).status_code == 303
+            other_page = await other.get("/review")
+            calls = list(server.calls)
+            forged = await other.post(
+                target,
+                headers=_browser(other_page),
+                data={
+                    "csrf_token": _csrf(other_page),
+                    "run_id": _ids(other_page, "run_id")[0],
+                    "action": "select",
+                },
+            )
+            _gallery_html(forged, 404)
+            assert server.calls == calls
+            assert len(_ids(await user.get("/review?filter=deselected"))) == 1
+
+            retoggle = await user.post(
+                str(same.url),
+                headers=_browser(same),
+                data={**data, "csrf_token": _csrf(same), "action": "select"},
+            )
+            assert retoggle.status_code == 303
+            assert "63 of 63 selected" in (await user.get("/review")).text
 
     asyncio.run(run())

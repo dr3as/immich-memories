@@ -87,7 +87,7 @@ def _saved(db: Connection, user_id: int) -> tuple[UUID, ...]:
     )
 
 
-def _load(engine: Engine, user_id: int) -> tuple[UUID, ...]:
+def saved_person_ids(engine: Engine, user_id: int) -> tuple[UUID, ...]:
     with engine.connect() as db:
         return _saved(db, user_id)
 
@@ -96,7 +96,7 @@ async def list_people(
     client: ImmichClient, engine: Engine, user_id: int, *, include_unnamed: bool = False
 ) -> PeopleListing:
     directory = await _directory(client, engine, include_unnamed=include_unnamed)
-    saved = frozenset(await asyncio.to_thread(_load, engine, user_id))
+    saved = frozenset(await asyncio.to_thread(saved_person_ids, engine, user_id))
     offered = frozenset(person.id for person in directory.choices)
     stale = sum(directory.stale(person_id, offered) for person_id in saved)
     return PeopleListing(directory.choices, saved & offered, stale, directory.truncated)

@@ -65,6 +65,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|
 | SSRF via user-supplied URLs | Immich URL is admin config (env), not a UI field; no endpoint accepts URLs; asset IDs validated as UUIDs before path construction |
 | Person-thumbnail proxy abuse | Authenticated same-origin route accepts a UUID only and checks the saved Immich account. The client uses its configured origin and fixed allowlisted path. The proxy allows declared JPEG, PNG and WebP only, applies the byte limit and sends `nosniff` with private caching that varies by session cookie. |
+| Review asset proxy abuse | UUID and size are validated. The server first checks membership in the authenticated user's active, unexpired SQLite review run and makes no Immich call on a miss. Authorized requests verify Immich identity and apply the raster MIME allowlist, media byte limit, `nosniff` and private, cookie-varying caching. |
 | Redirect to other host carrying `x-api-key` | `follow_redirects=False`; any 3xx is an error |
 | DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O |
@@ -78,6 +79,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|
 | XSS (people names, filenames from Immich are attacker-controllable) | Jinja2 autoescaping, strict CSP without `unsafe-inline`, no inline scripts, HTMX loaded from `/static` |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` |
+| IDOR on reviews | The application derives ownership from the authenticated session. Run IDs and page item IDs from forms are checked against that user's current run before mutations. A page save checks the current sorted and filtered slice. |
 | IDOR on exports | Export IDs are random UUIDs **and** checked against the authenticated session/user |
 | Path traversal | Server-generated filenames only; IDs validated; paths resolved and checked to be inside the job directory |
 | SQL injection | Parameterised queries only |
@@ -105,7 +107,9 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 The SQLite database, its journals and pre-upgrade backups have mode `0600`.
 Backups are kept under a `0700` directory and may contain the same private state
 as the database, including local password hashes once #6 ships. Protect the
-host volume and off-volume backups. File modes do not encrypt storage or
+host volume and off-volume backups. Review runs retain private capture dates and
+visible person names for up to 24 hours in the live database, plus the
+cleanup interval. Backups can retain earlier copies. File modes do not encrypt storage or
 protect it from a privileged host account. API keys and other connection
 secrets stay in environment variables or secret files. Construct export
 snapshots from explicitly selected export preferences and profile fields.

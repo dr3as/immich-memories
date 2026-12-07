@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Photo preview · Immich Memories{% endblock %}
+{% block content %}
+<div class="review-layout">
+  <h1>Photo preview</h1>
+  <nav class="review-controls" aria-label="Preview navigation">
+    <a href="{{ back }}">Back to gallery</a>
+    {% if previous %}<a rel="prev" href="{{ previous }}">Previous photo</a>{% endif %}
+    {% if following %}<a rel="next" href="{{ following }}">Next photo</a>{% endif %}
+  </nav>
+  <form method="post" action="{{ preview_url }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="run_id" value="{{ run_id }}">
+    <button type="submit" name="action" value="{{ 'deselect' if item.selected else 'select' }}">
+      {{ "Deselect this photo" if item.selected else "Select this photo" }}
+    </button>
+  </form>
+  <figure class="review-preview">
+    <img src="/review/items/{{ item.id }}/thumbnail?size=preview" alt="Photo from {{ item.date.date() }}"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
+    <figcaption>
+      <time datetime="{{ item.date.isoformat() }}">{{ item.date.strftime("%b %d, %Y") }}</time>
+      {% if item.names %}<p>{{ item.names | join(", ") }}</p>{% endif %}
+    </figcaption>
+  </figure>
+</div>
+{% endblock %}
