@@ -193,3 +193,21 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   on stored keys, so standard SQLite tools can work without application hooks.
 - **Reconsider if:** The app needs independently extensible settings or object
   relationships become hard to maintain with Core.
+
+## ADR-0014 – Identify the Immich connection by account UUID
+
+- **Status:** Proposed
+- **Decision:** Record the verified Immich account UUID and last seen version in
+  the existing instance singleton. Allowlisted operations expose the user's UUID
+  and no stable server ID. The base URL is deployment configuration and can
+  change when a server or reverse proxy moves.
+- **Rationale:** Account changes can change the visibility of assets referenced
+  by exclusions and hashes. An atomic conditional upsert records the first account
+  and refreshes the version only when the account still matches.
+- **Security implications:** A different UUID returns a blocking report and
+  preserves the prior row. Discovery must refuse searches until an admin
+  resolves the mismatch. Reset or reconciliation is a separate admin workflow.
+- **Trade-offs:** A cloned server can retain the same account UUID. This check
+  establishes account continuity and cannot independently prove server identity.
+- **Reconsider if:** A stable server identifier becomes available through an
+  approved operation.

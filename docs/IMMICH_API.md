@@ -66,6 +66,23 @@ Redirects are never followed.
 connection test to compare granted permissions with the list above without trial
 requests.
 
+## Connection check
+
+The check validates configuration, then calls ping, version, API key info and
+current user in that order. Ping and version are keyless. The first blocking
+failure stops the check. An `all` key grants the required permissions and
+produces a warning. Extra scopes, an Immich administrator account and plain
+HTTP also produce warnings. For the administrator check, `/users/me` returns
+`UserAdminResponseDto.isAdmin` in [v3.2.0][api32] and [v3.4.2][api34].
+
+A successful check, including a warning result, records the Immich user UUID
+and version in the instance row. A different UUID leaves that row unchanged
+and returns an error. Discovery (#9) must refuse searches until an admin has
+resolved the mismatch. See ADR-0014 for the identity boundary.
+
+[api32]: https://github.com/immich-app/immich/blob/v3.2.0/open-api/immich-openapi-specs.json
+[api34]: https://github.com/immich-app/immich/blob/v3.4.2/open-api/immich-openapi-specs.json
+
 ## Client usage
 
 `app.services.immich.ImmichClient` takes validated Settings and is an async

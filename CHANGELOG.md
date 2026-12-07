@@ -19,3 +19,5 @@ project uses [Semantic Versioning](https://semver.org/).
   bounded retries, and a configurable size limit for streamed media.
 - Private SQLite persistence with the initial application schema, automatic
   startup migrations, and retained backups before non-empty upgrades.
+- Immich connection and permission diagnostics, a container CLI, and account
+  identity checks that preserve the saved identity on mismatch.
