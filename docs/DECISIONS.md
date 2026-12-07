@@ -290,3 +290,24 @@ database edits that introduce default credentials require a restart to detect.
 - The directory scan limit is 2,000 entries. The per-user selection limit is
   25, matching discovery. A user at the limit may need to open the unnamed
   view to remove a saved unnamed choice before adding another.
+
+## ADR-0019 – Persist one expiring review run per user
+
+- **Status:** Proposed
+- **Context:** Paging, sorting and selection must preserve one search snapshot
+  without repeating Immich discovery or exposing unrestricted asset previews.
+- **Decision:** Keep one review run per user in SQLite. A successful new
+  search atomically replaces that user's run. Save only the query settings,
+  the stop reason and minimal preview metadata for assets within the
+  discovery cap. Start with all assets selected. Use the run's random seed
+  for a stable ordering across pages and change it on shuffle.
+- **Security:** Authorize previews and mutations against the current user's
+  active run. Check the current page slice before saving checkbox changes.
+  Do not store photo bytes, hidden names or Immich credentials in review
+  rows. An active run expires after 24 hours. Startup and session cleanup
+  remove expired rows. Earlier metadata can remain in SQLite backups.
+- **Trade-offs:** Tabs for the same user share one run. A new search replaces
+  the previous run, and expired runs must be searched again. The UI follows
+  the browser's system theme preference.
+- **Reconsider if:** Users need named reviews, multiple concurrent runs, or
+  a different retention period.

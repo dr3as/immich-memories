@@ -33,3 +33,5 @@ project uses [Semantic Versioning](https://semver.org/).
   scan and page limits.
 - Shared Immich connection pool and identity refresh, plus in-page errors
   for people selection saves.
+- Server-rendered search and photo review with per-user runs, selection,
+  stable sorting and scoped thumbnail and preview requests.

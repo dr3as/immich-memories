@@ -233,6 +233,8 @@ allowlisted operation, subject to the configured media byte limit.
 
 - Gallery: `GET /api/assets/{id}/thumbnail` with `size=thumbnail` or `size=preview`
   only, proxied through the backend and never fetched by the browser directly.
+  The proxy checks that the asset belongs to the current user's active review
+  run and accepts only JPEG, PNG and WebP within the configured byte limit.
   `size=fullsize` is **not used**: the spec says it may redirect to `downloadAsset`,
   which conflicts with the no-redirect policy and needs a different permission.
 - Export input: `GET /api/assets/{id}/original`. Callers pass `edited` explicitly

@@ -33,7 +33,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | People | `app/services/people.py`, `app/core/people_web.py` | List visible people, persist per-user choices and proxy authenticated raster thumbnails |
 | Discovery | `app/services/discovery.py` | Verify Immich identity, build widened month windows, filter cursor results with configurable result and derived scan/page limits, and apply per-user exclusions |
-| Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
+| Review | `app/services/review.py`, `app/core/review_web.py` | Persist one expiring run per user, render bounded pages and previews, and proxy only assets in the active run |
 | Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
 | Image processing | `app/services/image_processor.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
@@ -41,6 +41,20 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Persistence | `app/database/` | SQLAlchemy Core, SQLite connection policy and startup migrations (**implemented**) |
 
 Modules are created when they get real code (no empty placeholders).
+
+## Search and review
+
+Submitting `/search` uses the authenticated user's saved people and existing
+discovery limits. The resulting SQLite review run is the source for gallery
+pages, filters, sort order and selection. Both capture date sorts use the
+recorded wall time. Random sort hashes each asset ID with the stored run
+seed. The seed persists across pages and changes on an explicit shuffle.
+
+The gallery shows 60 items per page. Page saves apply to the rendered slice
+after checking its run, sort and filter against the current data. Review
+runs expire after 24 hours and are removed during startup and session
+cleanup. Photo previews are fetched through the existing Immich client only when
+the authenticated user's current run contains the asset.
 
 ## Key design choices
 
