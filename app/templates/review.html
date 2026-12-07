@@ -69,5 +69,21 @@
     </nav>
     {% endif %}
   </form>
+{% if page.total %}
+  <form method="post" action="/exports">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="run_id" value="{{ page.run.id }}">
+    <label for="export-profile">Export profile</label>
+    <select name="profile_id" id="export-profile">
+    {% for id, profile in profiles %}
+      <option value="{{ id }}">{{ profile.name }}</option>
+    {% else %}
+      <option value="default">1920×1080 Fit</option>
+    {% endfor %}
+    </select>
+    <p>Save any checkbox changes before exporting.</p>
+    <button type="submit"{{ ' disabled' if not page.selected }}>Export selected</button>
+  </form>
+{% endif %}
 </div>
 {% endblock %}

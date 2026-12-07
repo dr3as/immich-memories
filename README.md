@@ -8,9 +8,9 @@ A privacy-first, self-hosted companion for [Immich](https://immich.app/). Discov
 > **Immich Memories is an independent community project.** It is not an official Immich application and is not affiliated with, endorsed by or supported by the Immich project or its maintainers. "Immich" is used only to describe compatibility.
 
 > [!WARNING]
-> **Early development.** Nothing is usable yet. See the [roadmap](docs/ROADMAP.md).
+> **Early development.** The MVP builds from source. See the [roadmap](docs/ROADMAP.md).
 
-## What it will do
+## What it does
 
 Every month, find the photos taken in that same month in previous years in which
 your chosen family members appear, let you review and pick the ones you like, and
@@ -19,7 +19,6 @@ an offline digital picture frame.
 
 - Search by calendar month across years, for one or more recognised people.
 - Review in a responsive gallery; deselect or permanently exclude photos.
-- Duplicate and near-duplicate suggestions.
 - Export profiles per frame resolution (fit, fill or blur-fill; never stretched).
 - EXIF and GPS removed by default.
 
@@ -31,14 +30,22 @@ an offline digital picture frame.
   in [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md).
 - **Simple.** One container, Docker Compose, SQLite.
 
-## Docker
+## Quick start
 
-The project is distributed as a Docker container named `immich-memories`
-(`ghcr.io/dr3as/immich-memories`, published from v0.1.0). Configuration is
-described in [docs/CONFIGURATION.md](docs/CONFIGURATION.md); an example deployment
-is in [compose.yaml](compose.yaml).
-
-Requires Immich **3.2.0 or newer** (see [docs/IMMICH_API.md](docs/IMMICH_API.md)).
+1. Use Docker with Compose and Immich **3.2.0 or newer**. In Immich, create
+   an API key with `user.read`, `person.read`, `asset.read`, `asset.view` and
+   `asset.download`. [Immich API integration](docs/IMMICH_API.md)
+2. In this checkout, copy `.env.example` to `.env` and set
+   `IMMICH_MEMORIES_IMMICH_URL` to the Immich URL reachable from the container.
+   Create `secrets/immich_api_key` with the key on one line, owner UID/GID
+   `10001:10001` and mode `0400`. [Configuration](docs/CONFIGURATION.md)
+3. Start the service with `docker compose up -d --build`. Open
+   `http://127.0.0.1:8080` from the Docker host. Sign in with the initial
+   credentials `admin` / `admin` and complete the required password change
+   immediately. Keep remote access disabled until that change is complete.
+4. Select and save people, search a month, review the selection, then choose
+   a profile and select **Export selected**. Download the ZIP from the job
+   page when it finishes. Exports strip private metadata by default.
 
 ## Documentation
 

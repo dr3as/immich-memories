@@ -175,8 +175,16 @@ export_jobs = sa.Table(
         "settings_snapshot", sa.JSON, nullable=False, comment="Non-secret export choices only"
     ),
     sa.Column("output_filename", sa.String),
+    sa.Column("total", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("processed", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("failed", sa.Integer, nullable=False, server_default="0"),
+    sa.Column("failure", sa.String),
     sa.CheckConstraint(
-        "status IN ('queued', 'running', 'completed', 'failed', 'cancelled')",
+        "total >= processed AND processed >= failed AND failed >= 0",
+        name="ck_export_jobs_progress",
+    ),
+    sa.CheckConstraint(
+        "status IN ('queued', 'running', 'completed', 'done', 'failed', 'cancelled')",
         name="ck_export_jobs_status",
     ),
     sa.CheckConstraint("json_type(settings_snapshot) = 'object'", name="ck_export_jobs_snapshot"),

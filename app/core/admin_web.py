@@ -1,6 +1,7 @@
 """Admin routes protected by both the global guard and an explicit role check."""
 
 import asyncio
+from pathlib import Path as FilePath
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
@@ -14,14 +15,14 @@ UserID = Annotated[int, Path(ge=1, le=2**63 - 1)]
 _MESSAGES = {
     Result.LAST_ADMIN: "The last administrator cannot be deleted or demoted.",
     Result.DUPLICATE: "That username is already in use.",
-    Result.EXPORTS: "This user owns export jobs. Remove their files and jobs first.",
+    Result.EXPORTS: "Could not remove the user's export files. Check storage access.",
     Result.CHANGED: "The account changed while you were editing it. Try again.",
 }
 _CHANGE_GUIDANCE = "Choose 12 to 1024 characters, different from the current password and username."
 
 
-def admin_router(web: AuthWeb) -> APIRouter:
-    management = UserManagement(web.auth)
+def admin_router(web: AuthWeb, export_directory: FilePath) -> APIRouter:
+    management = UserManagement(web.auth, export_directory)
 
     async def require_admin(request: Request) -> None:
         if not await asyncio.to_thread(management.authorized, web.session(request)):

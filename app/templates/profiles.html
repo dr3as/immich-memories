@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% macro fields(profile, creating=false) %}
+<label>Name <input name="name" required maxlength="100" value="{{ '' if creating else profile.name }}"></label>
+<label>Resolution
+<select name="resolution">
+  <option value="custom"{{ ' selected' if profile.width }}>Custom</option>
+  <option value="original"{{ ' selected' if not profile.width }}>Original resolution</option>
+  {% for key, dimensions in presets.items() %}
+  <option value="{{ key }}">{{ dimensions[0] }}×{{ dimensions[1] }}</option>
+  {% endfor %}
+</select></label>
+<label>Custom width <input type="number" name="width" min="1" max="10000" value="{{ profile.width or '' }}"></label>
+<label>Custom height <input type="number" name="height" min="1" max="10000" value="{{ profile.height or '' }}"></label>
+<label>JPEG quality <input type="number" name="jpeg_quality" min="1" max="100" required value="{{ profile.jpeg_quality }}"></label>
+<label>Resize mode <select name="resize_mode">
+{% for value, label in (('fit','Fit'),('fill','Fill'),('blur','Blur')) %}
+<option value="{{ value }}"{{ ' selected' if profile.resize_mode == value or (value == 'blur' and profile.resize_mode == 'blur_fill') }}>{{ label }}</option>
+{% endfor %}
+</select></label>
+<label>Background colour <input type="color" name="background_color" value="{{ profile.background_color }}"></label>
+<label>Maximum photos <input type="number" name="max_photos" min="1" max="10000" value="{{ profile.max_photos or '' }}"></label>
+<label><input type="checkbox" name="randomize_order" value="yes"{{ ' checked' if profile.randomize_order }}> Randomize order</label>
+<label><input type="checkbox" name="prefer_edited" value="yes"{{ ' checked' if profile.prefer_edited }}> Prefer edited photos</label>
+{% endmacro %}
+{% block content %}
+<h1>Export profiles</h1>
+<p><a href="/">Home</a> · <a href="/settings">Metadata settings</a></p>
+<h2>Create a profile</h2>
+<form method="post" action="/profiles">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {{ fields(default, true) }}
+  <button type="submit">Create profile</button>
+</form>
+{% for id, profile in profiles %}
+<section>
+  <h2>{{ profile.name }}</h2>
+  <form method="post" action="/profiles/{{ id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {{ fields(profile) }}
+    <button type="submit">Save profile</button>
+  </form>
+  <form method="post" action="/profiles/{{ id }}/delete">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Delete profile</button>
+  </form>
+</section>
+{% endfor %}
+{% endblock %}

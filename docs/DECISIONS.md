@@ -311,3 +311,12 @@ database edits that introduce default credentials require a restart to detect.
   the browser's system theme preference.
 - **Reconsider if:** Users need named reviews, multiple concurrent runs, or
   a different retention period.
+
+## ADR-0020 – Scope permanent exclusions to the configured Immich account
+
+- **Status:** Proposed
+- **Decision:** Store exclusions per application user and asset UUID. The
+  saved Immich identity and its verification under ADR-0014 bind those IDs
+  to the single configured Immich account. No instance column is needed.
+- **Trade-offs:** Restoring permits future searches to return the photo.
+  A successful exclusion removes it from the current review immediately.

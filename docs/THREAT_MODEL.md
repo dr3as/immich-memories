@@ -90,8 +90,8 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control |
 |---|---|
 | Decompression bomb | Max download bytes, `Image.MAX_IMAGE_PIXELS` set explicitly, header-only size check before full decode |
-| Memory/CPU exhaustion | Processing in a worker subprocess with `RLIMIT_AS`/`RLIMIT_CPU`, bounded concurrency, per-job time limit |
-| Exploits in native decoders (libjpeg, libheif, libwebp) | Patched dependencies (Dependabot, Trivy), only formats on an allowlist are opened, worker isolation limits blast radius |
+| Memory/CPU exhaustion | The MVP runs one export per process and handles one bounded image at a time in a worker thread. Subprocess isolation and per-job time limits are future hardening. |
+| Exploits in native decoders (libjpeg, libheif, libwebp) | Patched dependencies (Dependabot, Trivy), only formats on an allowlist are opened, a separate decoder subprocess is future hardening |
 | Metadata leakage in exports | All metadata stripped by default (re-encode without EXIF/XMP/ICC except sRGB); categories can be kept only via Settings (ADR-0011), GPS behind an explicit privacy warning; each export snapshots the choices it used |
 | External converters | None; no `subprocess` calls to ImageMagick/ffmpeg |
 
@@ -101,7 +101,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|
 | Disk exhaustion | Per-export size cap, max concurrent jobs, max retained exports, free-space check before start |
 | Stale private data | Retention expiry, cleanup on cancel/failure, startup sweep of `tmp/` |
-| Interference between jobs | One directory per job UUID; atomic rename of finished ZIP |
+| Interference between jobs | Unique private paths per job UUID; atomic rename of finished ZIP |
 | Other local users reading files | Files created with `0600`, directories `0700`, container runs as dedicated UID |
 
 The SQLite database, its journals and pre-upgrade backups have mode `0600`.
@@ -140,9 +140,7 @@ tmpfs `/tmp`, single writable volume `/data`, CPU/memory/PID limits, published o
    afterwards (documented in docs/CONFIGURATION.md).
 2. *The UI is port-forwarded to the internet.* → Rate-limited login, secure cookies;
    documentation strongly recommends VPN or an authenticating reverse proxy.
-3. *A crafted HEIC in a shared album crashes or exploits the decoder.* → Limits +
-   isolated worker; failure is reported per photo, export continues only if the user
-   accepts a partial export.
+3. *A crafted HEIC in a shared album crashes or exploits the decoder.* → Download and pixel limits apply. Supported decoder failures are counted per photo, and the job page identifies partial exports. Native decoder isolation is future hardening.
 4. *An attacker who can edit person names in Immich injects script.* → Autoescape + CSP.
 5. *A download link for a ZIP is shared.* → Requires session; links are not bearer
    tokens.

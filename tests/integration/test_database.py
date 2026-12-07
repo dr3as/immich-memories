@@ -214,7 +214,7 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
     with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0004_review_runs",
+            "0005_export_progress",
         )
 
 
@@ -298,12 +298,12 @@ def test_pending_migrations_roll_back_together(
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
     versions = migrations / "versions"
-    (versions / "r0005_fixture.py").write_text(
+    (versions / "r0006_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0005_fixture"
-down_revision = "0004_review_runs"
+revision = "0006_fixture"
+down_revision = "0005_export_progress"
 
 def upgrade():
     op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
@@ -311,12 +311,12 @@ def upgrade():
     op.execute(settings.update().values(keep_camera=True))
 """
     )
-    (versions / "r0006_fixture.py").write_text(
+    (versions / "r0007_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0006_fixture"
-down_revision = "0005_fixture"
+revision = "0007_fixture"
+down_revision = "0006_fixture"
 
 def upgrade():
     op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
@@ -329,7 +329,7 @@ def upgrade():
 
     with closing(sqlite3.connect(data / _FILENAME)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0004_review_runs",)
+            ("0005_export_progress",)
         ]
         assert db.execute(
             "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)
@@ -470,7 +470,7 @@ def test_review_migration_preserves_existing_r0003_data(tmp_path: Path) -> None:
             db.execute(selected_people.insert().values(user_id=1, person_id=_ID, position=0))
         initialize_database(tmp_path)
         with engine.connect() as db:
-            assert MigrationContext.configure(db).get_current_revision() == "0004_review_runs"
+            assert MigrationContext.configure(db).get_current_revision() == "0005_export_progress"
             assert db.scalar(sa.select(selected_people.c.person_id)) == _ID
             assert db.execute(review_runs.select()).first() is None
             assert db.execute(review_items.select()).first() is None

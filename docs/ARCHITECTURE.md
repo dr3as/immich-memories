@@ -18,7 +18,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
                                        ├─ Services (discovery, selection,
                                        │   exclusions, duplicates, export)
                                        ├─ Immich client (only module that talks to Immich)
-                                       ├─ Image worker (subprocess, resource-limited)
+                                       ├─ Image conversion (bounded worker thread)
                                        └─ /data volume: SQLite DB, export ZIPs, job temp dirs
 ```
 
@@ -36,8 +36,8 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Review | `app/services/review.py`, `app/core/review_web.py` | Persist one expiring run per user, render bounded pages and previews, and proxy only assets in the active run |
 | Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
-| Image processing | `app/services/image_processor.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
-| Export | `app/services/export.py` | Job manager, per-job directory, ZIP writer, progress, cancel, retention |
+| Image processing | `app/services/imaging.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
+| Export | `app/services/exports.py` | Single background ZIP worker, persisted progress, owner-scoped download and expiry |
 | Persistence | `app/database/` | SQLAlchemy Core, SQLite connection policy and startup migrations (**implemented**) |
 
 Modules are created when they get real code (no empty placeholders).
@@ -59,8 +59,9 @@ the authenticated user's current run contains the asset.
 ## Key design choices
 
 - **No background infrastructure.** Export jobs run in-process with a bounded
-  `asyncio` task queue; CPU-heavy image work runs in a `ProcessPoolExecutor` with
-  per-worker memory/CPU limits (ADR-0003). No Redis/Celery.
+  `asyncio` semaphore. The MVP converts one bounded image at a time in a
+  worker thread. The subprocess isolation proposed in ADR-0003 remains
+  future hardening.
 - **Server-side state.** Selection state lives on the server, so the browser never
   submits arbitrary asset URLs or file paths, only opaque IDs that are validated.
 - **Immich client is the only egress.** All outbound HTTP goes through one HTTPX client
@@ -92,15 +93,16 @@ waiters. Shutdown cancels outstanding refreshes before closing the client.
 | `settings` | One row per user with typed metadata flags (capture date/time, camera, GPS) and the edited-source default |
 | `exclusions` | User ID and asset UUID, UTC creation time and optional reason |
 | `export_profiles` | User ID, name unique within that user, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
-| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, snapshot of export choices and output basename |
+| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, progress counters, snapshot of export choices and output basename |
 | `asset_hashes` | Shared cache of asset UUID, Immich checksum, perceptual hash and UTC computation time |
 | `sessions` | Hashed session ID, user FK, expiry timestamps, CSRF token and password-change restriction |
 | `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |
 
 Settings, exclusions, profiles and jobs are scoped to their owner (ADR-0006).
-The settings, exclusions and profiles are deleted with that user. Export jobs
-block user deletion until job files and rows have been removed. Authentication and sessions are implemented in #6 PR A. User management follows in PR B, and feature queries must be scoped to their owner. Settings outside the initial
-typed columns are added with the features that use them. The instance row and export snapshots hold no connection secrets.
+User deletion cascades to settings, exclusions and profiles. The admin
+delete operation removes export files and their job rows before deleting the
+user. Feature queries derive the owner from the authenticated session. The
+instance row and export snapshots hold no connection secrets.
 
 ## Technology choices vs. specification
 

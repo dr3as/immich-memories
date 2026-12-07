@@ -14,6 +14,8 @@ database, not here.
 | `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Regular file, max 4 KiB, UTF-8, one token. Cannot be combined with the variable above. |
 | `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` | – | CA bundle for an Immich server using a private CA. TLS verification cannot be disabled. |
 | `IMMICH_MEMORIES_IMMICH_MAX_DOWNLOAD_BYTES` | `67108864` (64 MiB) | Positive byte limit per thumbnail or original download. The client stops reading when the limit is exceeded. Set it in the environment or in Compose’s `.env` file. |
+| `IMMICH_MEMORIES_MAX_IMAGE_PIXELS` | `60000000` (60 MP) | Maximum source and output pixel count per export image. The default limits memory use in the 1 GiB Compose container. |
+| `IMMICH_MEMORIES_MAX_EXPORT_BYTES` | `2147483648` (2 GiB) | Maximum size of one ZIP archive, including ZIP headers. |
 | `IMMICH_MEMORIES_SESSION_IDLE_SECONDS` | `7200` | Session idle timeout in seconds. Must be positive and at most the absolute timeout. |
 | `IMMICH_MEMORIES_SESSION_ABSOLUTE_SECONDS` | `86400` | Absolute session lifetime in seconds. Maximum 30 days. |
 | `IMMICH_MEMORIES_TRUSTED_PROXIES` | empty | Comma-separated IPs and CIDRs of reverse proxies permitted to send forwarded client IP and scheme headers. |
@@ -108,6 +110,11 @@ username in a 60-second window. A successful login or current-password
 verification clears that pair's counter. The global ceiling of 60 admitted
 attempts per window still counts successes. These limits cover sign-in and
 self-service account changes, are per process and reset on restart.
+
+With Docker Compose port mapping, the app can see the Docker bridge gateway
+as the client IP even when the browser uses the host's loopback address.
+The anonymous loopback-only login banner then stays hidden. Change the
+initial admin password immediately after the first start.
 
 ## Manage application users
 
@@ -204,3 +211,22 @@ unbounded requests. Discovery reports which limit stopped the search.
 The example deployment limits the container to 2 CPUs, 1 GiB RAM and 256 processes,
 with a read-only root filesystem and a 64 MiB `/tmp`. Export size and concurrency
 limits will be added with the export feature.
+
+
+## ZIP exports
+
+The first export creates a 1920×1080 Fit profile if the user has no profiles.
+Manage each user's frame profiles in **Export profiles** and EXIF choices
+in **Metadata settings**. Capture time, camera make/model, and GPS are
+disabled by default. Fit, Fill and Blur all preserve aspect ratio. When
+the original is smaller than the selected frame, the export pads the image
+to reach the frame dimensions without upscaling. When a JPEG can retain at
+least twice the target dimensions, the decoder can reduce its resolution
+before loading the full image into memory. Original-resolution exports still
+decode the full source within the pixel limit.
+
+Archives are private files under `IMMICH_MEMORIES_DATA_DIR/exports/` and expire
+24 hours after the job is created. The job page reports failed photos by count.
+The process runs one conversion job at a time. Restarting the app marks queued
+or interrupted work as failed. For a constrained host, lower the pixel limit
+and ZIP byte limit in `.env` before starting Compose.

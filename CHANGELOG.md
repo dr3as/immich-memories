@@ -37,3 +37,7 @@ project uses [Semantic Versioning](https://semver.org/).
   stable sorting and scoped thumbnail and preview requests.
 - Chromium end-to-end coverage for login, people selection, search and review,
   including a mobile layout check and CI traces on failure.
+- Permanent per-user photo exclusions with restore.
+- Frame profiles, metadata preferences, and baseline JPEG ZIP exports with
+  progress, private downloads and automatic expiry.
+- Docker Compose quick start for the MVP.
