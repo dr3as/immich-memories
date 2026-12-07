@@ -36,6 +36,51 @@ jobs:
       - name: Pytest
         run: uv run pytest
 
+  e2e:
+    name: Playwright (Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.13"
+      - name: Install dependencies
+        run: uv sync --frozen
+      - name: Read locked Playwright version
+        id: playwright
+        run: |
+          uv run --no-sync python - <<'PYTHON'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          packages = tomllib.loads(Path("uv.lock").read_text())["package"]
+          version, = [pkg["version"] for pkg in packages if pkg["name"] == "playwright"]
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"version={version}", file=output)
+          PYTHON
+      - name: Cache Playwright Chromium
+        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - name: Install Chromium and system dependencies
+        run: uv run playwright install --with-deps chromium
+      - name: Run synthetic browser tests
+        run: uv run pytest -m e2e --tracing retain-on-failure
+      - name: Upload failed Playwright traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-traces
+          path: test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
   docker:
     name: Docker build
     runs-on: ubuntu-latest
