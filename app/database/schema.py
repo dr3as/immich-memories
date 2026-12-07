@@ -80,12 +80,17 @@ instance = sa.Table(
 settings = sa.Table(
     "settings",
     metadata,
-    sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+    sa.Column(
+        "user_id",
+        sa.Integer,
+        sa.ForeignKey("users.id", name="fk_settings_user", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
     sa.Column("keep_capture_datetime", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("keep_camera", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("keep_gps", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
-    sa.CheckConstraint("id = 1", name="ck_settings_singleton"),
     sa.CheckConstraint(
         "keep_capture_datetime IN (0, 1) AND keep_camera IN (0, 1) "
         "AND keep_gps IN (0, 1) AND prefer_edited IN (0, 1)",
@@ -96,6 +101,13 @@ settings = sa.Table(
 exclusions = sa.Table(
     "exclusions",
     metadata,
+    sa.Column(
+        "user_id",
+        sa.Integer,
+        sa.ForeignKey("users.id", name="fk_exclusions_user", ondelete="CASCADE"),
+        primary_key=True,
+        autoincrement=False,
+    ),
     sa.Column("asset_id", CanonicalUUID(), primary_key=True),
     sa.Column(
         "created_at", UTCDateTime(), nullable=False, server_default=sa.func.current_timestamp()
@@ -107,6 +119,12 @@ export_profiles = sa.Table(
     "export_profiles",
     metadata,
     sa.Column("id", sa.Integer, primary_key=True),
+    sa.Column(
+        "user_id",
+        sa.Integer,
+        sa.ForeignKey("users.id", name="fk_export_profiles_user", ondelete="CASCADE"),
+        nullable=False,
+    ),
     sa.Column("name", sa.String, nullable=False),
     sa.Column("width", sa.Integer),
     sa.Column("height", sa.Integer),
@@ -116,6 +134,7 @@ export_profiles = sa.Table(
     sa.Column("max_photos", sa.Integer),
     sa.Column("randomize_order", sa.Boolean, nullable=False, server_default=sa.false()),
     sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
+    sa.UniqueConstraint("user_id", "name", name="uq_export_profiles_user_name"),
     sa.CheckConstraint("length(trim(name)) > 0", name="ck_export_profiles_name_present"),
     sa.CheckConstraint(
         "(width IS NULL AND height IS NULL) OR "

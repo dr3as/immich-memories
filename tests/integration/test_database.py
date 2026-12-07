@@ -24,6 +24,7 @@ from app.database import (
 from app.database.schema import (
     exclusions,
     export_jobs,
+    export_profiles,
     instance,
     normalize_username,
     settings,
@@ -116,10 +117,9 @@ def test_constraints_and_storage_types(tmp_path: Path) -> None:
             db.execute(instance.insert().values(id=1, immich_user_id=_ID))
             with pytest.raises(IntegrityError):
                 db.execute(instance.insert().values(id=2, immich_user_id=_ID))
-            with pytest.raises(IntegrityError, match="ck_settings_singleton"):
-                db.execute(settings.insert().values(id=2))
+            db.execute(settings.insert().values(user_id=1))
             preferences = db.execute(sa.select(settings)).mappings().one()
-            assert preferences["id"] == 1
+            assert preferences["user_id"] == 1
             assert preferences["prefer_edited"] is True
             assert all(
                 preferences[key] is False
@@ -138,7 +138,7 @@ def test_constraints_and_storage_types(tmp_path: Path) -> None:
                         )
                     )
             timestamp = datetime(2026, 12, 6, 13, tzinfo=timezone(timedelta(hours=1)))
-            db.execute(exclusions.insert().values(asset_id=_ID, created_at=timestamp))
+            db.execute(exclusions.insert().values(user_id=1, asset_id=_ID, created_at=timestamp))
             assert db.execute(sa.select(exclusions.c.created_at)).scalar_one() == datetime(
                 2026, 12, 6, 12, tzinfo=UTC
             )
@@ -280,6 +280,14 @@ def test_pending_migrations_roll_back_together(
     data = tmp_path / "data"
     data.mkdir()
     initialize_database(data)
+    with closing(sqlite3.connect(data / _FILENAME)) as db:
+        db.execute(
+            "INSERT INTO users (id, username, username_key, password_hash, role) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (1, "Fixture", "fixture", _FIXTURE_HASH, "user"),
+        )
+        db.execute("INSERT INTO settings (user_id) VALUES (?)", (1,))
+        db.commit()
     migrations = tmp_path / "migrations"
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
@@ -317,7 +325,9 @@ def upgrade():
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
             ("0001_initial",)
         ]
-        assert db.execute("SELECT keep_camera FROM settings WHERE id = ?", (1,)).fetchone() == (0,)
+        assert db.execute(
+            "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)
+        ).fetchone() == (0,)
         assert (
             db.execute(
                 "SELECT name FROM sqlite_schema WHERE name IN (?, ?)",
@@ -325,3 +335,75 @@ def upgrade():
             ).fetchall()
             == []
         )
+
+
+def test_migration_creates_no_user_settings(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    with closing(sqlite3.connect(tmp_path / _FILENAME)) as db:
+        assert db.execute("SELECT user_id FROM settings").fetchall() == []
+
+
+def test_private_rows_are_unique_per_user_and_cascade_on_delete(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            for user_id, username in ((1, "first"), (2, "second")):
+                db.execute(
+                    users.insert().values(
+                        id=user_id,
+                        username=username,
+                        username_key=username,
+                        password_hash=_FIXTURE_HASH,
+                        role="user",
+                    )
+                )
+                db.execute(settings.insert().values(user_id=user_id))
+                db.execute(exclusions.insert().values(user_id=user_id, asset_id=_ID))
+                db.execute(
+                    export_profiles.insert().values(
+                        user_id=user_id, name="Fixture", jpeg_quality=90
+                    )
+                )
+
+            with pytest.raises(IntegrityError, match="UNIQUE constraint failed"):
+                db.execute(exclusions.insert().values(user_id=1, asset_id=_ID))
+            with pytest.raises(IntegrityError, match="UNIQUE constraint failed"):
+                db.execute(
+                    export_profiles.insert().values(user_id=1, name="Fixture", jpeg_quality=90)
+                )
+            for table in (settings, exclusions, export_profiles):
+                assert db.execute(
+                    sa.select(table.c.user_id).order_by(table.c.user_id)
+                ).scalars().all() == [1, 2]
+
+            db.execute(users.delete().where(users.c.id == 1))
+            for table in (settings, exclusions, export_profiles):
+                assert db.execute(sa.select(table.c.user_id)).scalars().all() == [2]
+    finally:
+        engine.dispose()
+
+
+def test_export_jobs_restrict_user_deletion(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                users.insert().values(
+                    id=1,
+                    username="fixture",
+                    username_key="fixture",
+                    password_hash=_FIXTURE_HASH,
+                    role="user",
+                )
+            )
+            db.execute(settings.insert().values(user_id=1))
+            db.execute(export_jobs.insert().values(id=_ID, created_by=1, settings_snapshot={}))
+            with pytest.raises(IntegrityError, match="FOREIGN KEY constraint failed"):
+                db.execute(users.delete().where(users.c.id == 1))
+            assert db.execute(sa.select(users.c.id)).scalar_one() == 1
+            assert db.execute(sa.select(settings.c.user_id)).scalar_one() == 1
+            assert db.execute(sa.select(export_jobs.c.created_by)).scalar_one() == 1
+    finally:
+        engine.dispose()

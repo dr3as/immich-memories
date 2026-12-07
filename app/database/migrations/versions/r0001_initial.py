@@ -34,23 +34,34 @@ def upgrade() -> None:
         sa.Column("last_seen_version", sa.String),
         sa.CheckConstraint("id = 1", name="ck_instance_singleton"),
     )
-    settings = op.create_table(
+    op.create_table(
         "settings",
-        sa.Column("id", sa.Integer, primary_key=True, autoincrement=False),
+        sa.Column(
+            "user_id",
+            sa.Integer,
+            sa.ForeignKey("users.id", name="fk_settings_user", ondelete="CASCADE"),
+            primary_key=True,
+            autoincrement=False,
+        ),
         sa.Column("keep_capture_datetime", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("keep_camera", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("keep_gps", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
-        sa.CheckConstraint("id = 1", name="ck_settings_singleton"),
         sa.CheckConstraint(
             "keep_capture_datetime IN (0, 1) AND keep_camera IN (0, 1) "
             "AND keep_gps IN (0, 1) AND prefer_edited IN (0, 1)",
             name="ck_settings_boolean_flags",
         ),
     )
-    op.bulk_insert(settings, [{"id": 1}])
     op.create_table(
         "exclusions",
+        sa.Column(
+            "user_id",
+            sa.Integer,
+            sa.ForeignKey("users.id", name="fk_exclusions_user", ondelete="CASCADE"),
+            primary_key=True,
+            autoincrement=False,
+        ),
         sa.Column("asset_id", sa.String(36), primary_key=True),
         sa.Column(
             "created_at", sa.DateTime(), nullable=False, server_default=sa.func.current_timestamp()
@@ -60,6 +71,12 @@ def upgrade() -> None:
     op.create_table(
         "export_profiles",
         sa.Column("id", sa.Integer, primary_key=True),
+        sa.Column(
+            "user_id",
+            sa.Integer,
+            sa.ForeignKey("users.id", name="fk_export_profiles_user", ondelete="CASCADE"),
+            nullable=False,
+        ),
         sa.Column("name", sa.String, nullable=False),
         sa.Column("width", sa.Integer),
         sa.Column("height", sa.Integer),
@@ -69,6 +86,7 @@ def upgrade() -> None:
         sa.Column("max_photos", sa.Integer),
         sa.Column("randomize_order", sa.Boolean, nullable=False, server_default=sa.false()),
         sa.Column("prefer_edited", sa.Boolean, nullable=False, server_default=sa.true()),
+        sa.UniqueConstraint("user_id", "name", name="uq_export_profiles_user_name"),
         sa.CheckConstraint("length(trim(name)) > 0", name="ck_export_profiles_name_present"),
         sa.CheckConstraint(
             "(width IS NULL AND height IS NULL) OR "
