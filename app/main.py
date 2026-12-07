@@ -19,6 +19,7 @@ from app.core.auth_web import AuthWeb
 from app.core.people_web import people_router
 from app.database import create_database_engine, initialize_database
 from app.services.connection import ConnectionReport, check_connection, log_report
+from app.services.identity import cancel_identity_checks
 from app.services.immich import ImmichClient, ImmichConfigurationError, ImmichTLSConfigurationError
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
@@ -109,7 +110,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.immich_client = None
                 try:
                     if client is not None:
-                        await client.aclose()
+                        try:
+                            await cancel_identity_checks(client)
+                        finally:
+                            await client.aclose()
                 finally:
                     engine.dispose()
 

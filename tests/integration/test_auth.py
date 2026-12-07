@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
+from time import perf_counter
 from uuid import UUID, uuid4
 
 import anyio.to_thread
@@ -17,6 +18,7 @@ import pytest
 import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from sqlalchemy.engine import Engine
 from starlette.routing import BaseRoute, Mount
 
 from app import reset_admin
@@ -36,7 +38,8 @@ from app.database.schema import (
 )
 from app.main import create_app
 from app.services.connection import ConnectionReport
-from app.services.immich import _CONCURRENCY, ImmichClient
+from app.services.identity import require_immich_identity
+from app.services.immich import _CONCURRENCY, ImmichClient, ImmichError, ImmichUnavailableError
 
 _INITIAL = "admin"
 _CHANGED = "a much longer synthetic passphrase"
@@ -1242,5 +1245,94 @@ def test_people_post_errors_render_html_and_preserve_valid_choices(
                     "<invalid-uuid>",
                 ):
                     assert detail not in response.text
+
+    asyncio.run(run())
+
+
+def test_failed_thumbnail_identity_refresh_is_shared_then_retried(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+    original = server.handle
+    server.identity_status = 503
+    url = f"/people/{_PERSON_IDS[0]}/thumbnail"
+    failures: list[ImmichError] = []
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/users/me"
+        await asyncio.sleep(0.1)
+        return await original(request)
+
+    async def observe(client: ImmichClient, engine: Engine) -> None:
+        try:
+            await require_immich_identity(client, engine)
+        except ImmichError as error:
+            failures.append(error)
+            raise
+
+    monkeypatch.setattr(server, "handle", slow)
+    monkeypatch.setattr("app.core.people_web.require_immich_identity", observe)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            assert (await _login(client, "Fixture", _NEXT)).status_code == 303
+            start = perf_counter()
+            async with asyncio.timeout(4):
+                responses = await asyncio.gather(*(client.get(url) for _ in range(8)))
+            assert perf_counter() - start < 4
+            assert all(response.status_code == 502 for response in responses)
+            assert server.paths == ["/api/users/me"] * 3
+            assert len(failures) == len({id(error) for error in failures}) == 8
+            assert all(type(error) is ImmichUnavailableError for error in failures)
+            assert all(str(error) == "Could not verify the Immich account." for error in failures)
+            assert (await client.get(url)).status_code == 502
+            assert server.paths == ["/api/users/me"] * 6
+
+    asyncio.run(run())
+
+
+def test_cancelled_initiator_does_not_cancel_shared_identity_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+    original = server.handle
+    url = f"/people/{_PERSON_IDS[0]}/thumbnail"
+
+    async def run() -> None:
+        checking = asyncio.Event()
+        waiters_joined = asyncio.Event()
+        release = asyncio.Event()
+        refreshes = callers = 0
+
+        async def pause_identity(request: httpx.Request) -> httpx.Response:
+            nonlocal refreshes
+            if request.url.path == "/api/users/me":
+                refreshes += 1
+                checking.set()
+                await release.wait()
+            return await original(request)
+
+        async def observe(client: ImmichClient, engine: Engine) -> None:
+            nonlocal callers
+            callers += 1
+            if callers == 3:
+                waiters_joined.set()
+            await require_immich_identity(client, engine)
+
+        monkeypatch.setattr(server, "handle", pause_identity)
+        monkeypatch.setattr("app.core.people_web.require_immich_identity", observe)
+        async with asyncio.timeout(5), _running(app) as client:
+            assert (await _login(client, "Fixture", _NEXT)).status_code == 303
+            initiator = asyncio.create_task(client.get(url))
+            await checking.wait()
+            waiters = [asyncio.create_task(client.get(url)) for _ in range(2)]
+            await waiters_joined.wait()
+            initiator.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await initiator
+            release.set()
+            assert all(response.status_code == 200 for response in await asyncio.gather(*waiters))
+            assert (await client.get(url)).status_code == 200
+            assert refreshes == 1
 
     asyncio.run(run())

@@ -65,8 +65,10 @@ The startup check and routes use that client, and shutdown closes its HTTP
 pool. Dependencies supply it to routes, including on test overrides.
 The client shares its four request slots and 60-second version cache.
 Discovery, people and thumbnail requests also share a 60-second successful
-identity check per client and database. Concurrent checks wait for the same
-refresh. Failures do not refresh the cache.
+identity check per client and database. Concurrent callers share one refresh
+and its result, including failures. A later request retries after a failed
+refresh. Cancelling a request leaves the shared refresh running for other
+waiters. Shutdown cancels outstanding refreshes before closing the client.
 
 ## Data model
 

@@ -13,7 +13,9 @@ No secrets or private user information.
 - **Issue #35:** One lifespan-owned Immich client per configured process
   serves startup checks and people routes. Discovery and people identity
   verification share a 60-second successful cache for that client and
-  database. Failed verification blocks access.
+  database. Concurrent refreshes share one success or failure, and the next
+  request after a failure can retry. Request cancellation leaves the shared
+  refresh running for other waiters.
 - People selection failures render on the page. Invalid submissions keep
   valid checked choices when the directory can be loaded. CSRF and
   same-origin rejections still return 403.
