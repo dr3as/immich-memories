@@ -1,13 +1,23 @@
 from io import BytesIO
+from typing import TYPE_CHECKING
 
 import pytest
 
 from app.services.imaging import ImageOptions, ImageProcessingError, MetadataChoices, process_jpeg
 
+if TYPE_CHECKING:
+    from PIL import Image
+
 
 @pytest.fixture(autouse=True)
 def pillow_required() -> None:
     pytest.importorskip("PIL")
+
+
+def _pixel(image: "Image.Image", xy: tuple[int, int]) -> tuple[int, ...]:
+    value = image.getpixel(xy)
+    assert isinstance(value, tuple)
+    return value
 
 
 def test_orientation_and_metadata_categories() -> None:
@@ -53,11 +63,11 @@ def test_modes_transparency_and_no_upscale() -> None:
         )
         with Image.open(BytesIO(data)) as output:
             assert output.size == (128, 128)
-            red = output.getpixel((64, 64))
-            white = output.getpixel((20, 20))
+            red = _pixel(output, (64, 64))
+            white = _pixel(output, (20, 20))
             assert red[0] > 220 and red[1] < 35
             assert min(white) > 220
-            assert min(output.getpixel((64, 40))) > 220
+            assert min(_pixel(output, (64, 40))) > 220
 
 
 def test_cmyk_and_embedded_icc_become_srgb() -> None:
@@ -109,10 +119,10 @@ def test_fit_fill_and_blur_use_distinct_aspect_preserving_geometry() -> None:
         )
         with Image.open(BytesIO(encoded)) as output:
             assert output.size == (80, 80)
-            top = output.getpixel((40, 4))
+            top = _pixel(output, (40, 4))
             if mode == "fit":
                 assert min(top) > 245
             else:
                 assert top[0] > 200 and top[1] < 60
-            left = output.getpixel((7, 40))
+            left = _pixel(output, (7, 40))
             assert left[2] > 200 if mode != "fill" else left[0] > 200
