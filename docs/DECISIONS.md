@@ -88,6 +88,10 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   example deployment; a persistent warning banner while the default password is in
   use; login rate limiting; the container log warns on every start while the default
   password is unchanged.
+- **Banner visibility (owner):** The login banner is limited to effective
+  loopback client addresses (`127.0.0.1` and `::1`) after trusted-proxy
+  handling. Signed-in administrators see the banner from any client IP. The
+  startup log warning also remains.
 - **Forced password change (owner, 2026-12-06):** while the default password is in
   use, a login yields a *password-change-only* session: every route except
   "change password" and "log out" is refused until the password is changed. This
@@ -229,3 +233,25 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   signing key or request affinity.
 - **Reconsider if:** The application supports multiple workers or replaces
   local login with an external identity provider.
+
+## ADR-0016 – Admin changes and recovery share the SQLite write boundary
+
+**Status** Proposed
+
+Admin writes use SQLite `BEGIN IMMEDIATE`. Under the same write reservation,
+the app checks the acting session and role and prevents deletion or demotion of
+the last admin. Account creation includes the settings row. A password reset
+updates the hash and revokes all sessions in the same transaction.
+
+Recovery uses an offline-capable command against the configured database.
+Container or host access authorizes it to reset an existing admin. The random
+temporary password is printed once to stdout after commit. The reset forces a
+password change and never creates or promotes an account.
+
+At startup Argon2 identifies admins using the default password. The app keeps
+their account ID, displayed username and verified hash in memory, and compares
+them with the live database before showing the banner. Login rehashes preserve
+the match. The banner clears on password change, rename, deletion or demotion
+once no other match remains. A database read while a startup match exists is
+the trade-off for prompt visibility of changes by the recovery process. Direct
+database edits that introduce default credentials require a restart to detect.

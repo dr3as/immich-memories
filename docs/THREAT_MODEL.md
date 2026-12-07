@@ -41,13 +41,14 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 
 | Threat | Control |
 |---|---|
-| Unauthenticated access to photos/exports | Auth required on every route except `/healthz`, login and static assets; deny-by-default router dependency; tests enumerate routes |
-| Brute force | Argon2id hashing, per-IP and normalized username ceiling plus a global per-process ceiling; bounded password workers; verify a dummy hash for unknown users |
+| Unauthenticated access to photos/exports | Auth required on every route except `/healthz`, login and static assets; deny-by-default middleware; tests enumerate routes |
+| Brute force | Argon2id hashing, per-IP and normalized username ceiling with reset on successful verification, plus a global per-process ceiling that counts successful attempts; bounded password workers; verify a dummy hash for unknown users |
 | Session fixation / theft | New session ID on login and account change, SHA-256 session IDs at rest, strict cookies, idle and absolute timeouts; account changes revoke other sessions |
 | CSRF | Per-session synchronizer token on mutations, signed double-submit token at login, same-origin Origin/Referer validation and Fetch Metadata when present. `Referrer-Policy: same-origin` preserves the origin on local browser form submissions and suppresses cross-site referrers |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
-| Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning while unchanged; login rate limiting |
-| Privilege escalation between users | Admin role re-read on each request. User management and owner-scoped queries are enforced when those routes are added. Users can only read or change their own settings, exclusions, export profiles and jobs. The last admin cannot be removed. |
+| Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning and persistent loopback-only login banner and authenticated admin banner while unchanged; login rate limiting |
+| Privilege escalation between users | The central guard and the admin router dependency both check the live role. Mutations check the acting session and role inside the SQLite write transaction. A single write transaction guards last-admin deletion and demotion. Queries for settings, exclusions, profiles and export jobs must be owner-scoped when those routes are added. |
+| Administrator recovery | Requires trusted host or container access. The local CLI can reset an existing admin only. A random temporary password goes to stdout once, session revocation commits with the reset, and the next login requires a password change. |
 
 ### 4.2 API credentials
 

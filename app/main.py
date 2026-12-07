@@ -13,6 +13,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import __version__
 from app.config import Settings, load_settings
+from app.core.admin_web import admin_router
 from app.core.auth import Auth
 from app.core.auth_web import AuthWeb
 from app.database import create_database_engine, initialize_database
@@ -117,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     web.install(app)
+    app.include_router(admin_router(web))
     if settings.trusted_proxies:
         app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxies)
     return app

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Manage users · Immich Memories{% endblock %}
+{% block content %}
+<h1>Manage users</h1>
+<p><a href="/">Home</a></p>
+<h2>Create a user</h2>
+<form method="post" action="/admin/users">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="username">Username</label>
+  <input id="username" name="username" maxlength="128" required>
+  <label for="initial-password">Temporary password</label>
+  <input id="initial-password" name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
+  <label for="new-role">Role</label>
+  <select id="new-role" name="role"><option value="user">User</option><option value="admin">Administrator</option></select>
+  <button type="submit">Create user</button>
+</form>
+<h2>Users</h2>
+{% for user in users %}
+<section>
+  <h3>{{ user.username }}</h3>
+  <p>Role: {{ user.role }}. Created: {{ user.created_at.date() }} UTC.
+    {% if user.must_change_password %}Password change required.{% else %}Password change complete.{% endif %}
+  </p>
+  <form method="post" action="/admin/users/{{ user.id }}/role">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="role-{{ user.id }}">Role for {{ user.username }}</label>
+    <select id="role-{{ user.id }}" name="role">
+      <option value="user"{% if user.role == "user" %} selected{% endif %}>User</option>
+      <option value="admin"{% if user.role == "admin" %} selected{% endif %}>Administrator</option>
+    </select>
+    <button type="submit">Save role</button>
+  </form>
+  <form method="post" action="/admin/users/{{ user.id }}/password">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label for="password-{{ user.id }}">Temporary password for {{ user.username }}</label>
+    <input id="password-{{ user.id }}" name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
+    <button type="submit">Reset password</button>
+  </form>
+  <p><a href="/admin/users/{{ user.id }}/delete">Delete {{ user.username }}</a></p>
+</section>
+{% endfor %}
+{% endblock %}
