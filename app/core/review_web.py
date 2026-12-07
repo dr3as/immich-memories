@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from typing import Literal
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -32,14 +33,17 @@ from app.services.review import (
     review_page,
     review_preview,
     store_run,
+    update_preview_selection,
     update_selection,
 )
+
+_MAX_PAGE = (10_000 + PAGE_SIZE - 1) // PAGE_SIZE
 
 
 class _ViewInput(BaseModel):
     sort: ReviewSort = "newest"
     filter: ReviewFilter = "all"
-    page: int = Field(default=1, ge=1, le=(10_000 + PAGE_SIZE - 1) // PAGE_SIZE)
+    page: int = Field(default=1, ge=1, le=_MAX_PAGE)
 
 
 def _view(request: Request) -> View:
@@ -64,9 +68,15 @@ def _url(view: View, *, page: int | None = None, asset_id: UUID | None = None) -
 
 class _SelectionInput(BaseModel):
     run_id: UUID
-    action: SelectionAction
+    action: SelectionAction | Literal["apply_view"]
+    goto_page: int | None = Field(default=None, ge=1)
     visible: tuple[UUID, ...] = Field(max_length=PAGE_SIZE)
     checked: frozenset[UUID] = Field(max_length=PAGE_SIZE)
+
+
+class _PreviewSelectionInput(BaseModel):
+    run_id: UUID
+    action: Literal["select", "deselect"]
 
 
 def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter:
@@ -192,12 +202,14 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         )
         if result is None:
             return await review_error(request, "This photo is unavailable.", 404)
-        item, previous, following = result
+        run, item, previous, following = result
         return await web.account_page(
             request,
             "review_preview.html",
             {
                 "item": item,
+                "run_id": run.id,
+                "preview_url": _url(view, asset_id=asset_id),
                 "back": _url(view),
                 "previous": _url(view, asset_id=previous) if previous is not None else None,
                 "following": _url(view, asset_id=following) if following is not None else None,
@@ -207,16 +219,31 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
     @router.post("/review/selection")
     async def selection(request: Request) -> Response:
         form = await read_form(request)
+        goto = form_text(form, "goto_page")
         try:
             view = _view(request)
             payload = _SelectionInput.model_validate(
                 {
                     "run_id": form_text(form, "run_id"),
-                    "action": form_text(form, "action"),
+                    "action": form_text(form, "action") or ("save" if goto else ""),
+                    "goto_page": goto or None,
                     "visible": form.getlist("visible_id"),
                     "checked": form.getlist("selected_id"),
                 }
             )
+            target = view
+            action = payload.action
+            if action == "apply_view":
+                target_input = _ViewInput.model_validate(
+                    {
+                        "sort": form_text(form, "target_sort"),
+                        "filter": form_text(form, "target_filter"),
+                    }
+                )
+                target = View(target_input.sort, target_input.filter, target_input.page)
+                action = "save"
+            elif action == "save" and payload.goto_page is not None:
+                target = View(view.sort, view.filter, min(payload.goto_page, _MAX_PAGE))
         except ValidationError:
             return await review_error(request, "The selection form is invalid.", 422)
         status = await asyncio.to_thread(
@@ -225,7 +252,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             web.session(request).account.id,
             payload.run_id,
             view,
-            payload.action,
+            action,
             payload.visible,
             payload.checked,
         )
@@ -233,7 +260,29 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, "This review run is unavailable.", 404)
         if status == "stale":
             return await review_error(request, "The page changed. Reload before saving.", 409)
-        return RedirectResponse(_url(view), status_code=303)
+        return RedirectResponse(_url(target), status_code=303)
+
+    @router.post("/review/items/{asset_id}")
+    async def preview_selection(request: Request, asset_id: UUID) -> Response:
+        form = await read_form(request)
+        try:
+            view = _view(request)
+            payload = _PreviewSelectionInput.model_validate(
+                {"run_id": form_text(form, "run_id"), "action": form_text(form, "action")}
+            )
+        except ValidationError:
+            return await review_error(request, "The selection form is invalid.", 422)
+        saved = await asyncio.to_thread(
+            update_preview_selection,
+            engine,
+            web.session(request).account.id,
+            payload.run_id,
+            asset_id,
+            payload.action == "select",
+        )
+        if not saved:
+            return await review_error(request, "This photo is unavailable.", 404)
+        return RedirectResponse(_url(view, asset_id=asset_id), status_code=303)
 
     @router.get("/review/items/{asset_id}/thumbnail")
     async def thumbnail(

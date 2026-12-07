@@ -113,7 +113,9 @@ def _active_run(db: Connection, user_id: int) -> ReviewRun | None:
     return ReviewRun(row.id, row.random_seed, row.stop_reason) if row else None
 
 
-def _ordered(db: Connection, run: ReviewRun, view: View) -> tuple[list[UUID], int, int]:
+def _ordered(
+    db: Connection, run: ReviewRun, view: View, *, anchor: UUID | None = None
+) -> tuple[list[UUID], int, int]:
     latest = view.sort == "newest"
     date = review_items.c.local_date_time
     rows = list(
@@ -126,7 +128,11 @@ def _ordered(db: Connection, run: ReviewRun, view: View) -> tuple[list[UUID], in
     total = len(rows)
     selected = sum(row.selected for row in rows)
     if view.filter != "all":
-        rows = [row for row in rows if row.selected == (view.filter == "selected")]
+        rows = [
+            row
+            for row in rows
+            if row.asset_id == anchor or row.selected == (view.filter == "selected")
+        ]
     if view.sort == "random":
         rows.sort(key=lambda row: sha256(run.seed.bytes + row.asset_id.bytes).digest())
     return [row.asset_id for row in rows], total, selected
@@ -178,20 +184,20 @@ def review_page(engine: Engine, user_id: int, view: View) -> ReviewPage | None:
 
 def review_preview(
     engine: Engine, user_id: int, asset_id: UUID, view: View
-) -> tuple[ReviewItem, UUID | None, UUID | None] | None:
+) -> tuple[ReviewRun, ReviewItem, UUID | None, UUID | None] | None:
     with engine.connect() as db:
         db.exec_driver_sql("BEGIN")
         run = _active_run(db, user_id)
         if run is None:
             return None
-        ids, _, _ = _ordered(db, run, view)
+        ids, _, _ = _ordered(db, run, view, anchor=asset_id)
         if asset_id not in ids:
             return None
         index = ids.index(asset_id)
         previous = ids[index - 1] if index else None
         following = ids[index + 1] if index + 1 < len(ids) else None
         (item,) = _items(db, run.id, [asset_id])
-        return item, previous, following
+        return run, item, previous, following
 
 
 def allows_thumbnail(engine: Engine, user_id: int, asset_id: UUID) -> bool:
@@ -246,3 +252,22 @@ def update_selection(
             if checked:
                 db.execute(items.where(review_items.c.asset_id.in_(checked)).values(selected=True))
         return "saved"
+
+
+def update_preview_selection(
+    engine: Engine, user_id: int, run_id: UUID, asset_id: UUID, selected: bool
+) -> bool:
+    with engine.begin() as db:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+        run = _active_run(db, user_id)
+        if run is None or run.id != run_id:
+            return False
+        return (
+            db.scalar(
+                review_items.update()
+                .where(review_items.c.run_id == run.id, review_items.c.asset_id == asset_id)
+                .values(selected=selected)
+                .returning(review_items.c.asset_id)
+            )
+            is not None
+        )

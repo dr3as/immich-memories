@@ -6,26 +6,27 @@
   <p><a href="/search">New search</a></p>
   {% if limit_message %}<p role="status">{{ limit_message }}</p>{% endif %}
   <p>{{ "{:,}".format(page.selected) }} of {{ "{:,}".format(page.total) }} selected. {{ "{:,}".format(page.filtered) }} shown by filter.</p>
-  <form method="get" action="/review" class="review-controls">
+  <form method="post" action="/review/selection?sort={{ view.sort }}&amp;filter={{ view.filter }}&amp;page={{ view.page }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="run_id" value="{{ page.run.id }}">
+    <div class="review-controls">
     <label for="sort">Sort</label>
-    <select id="sort" name="sort">
+    <select id="sort" name="target_sort">
       {% for value, label in (("newest", "Newest first"), ("oldest", "Oldest first"), ("random", "Random")) %}
         <option value="{{ value }}"{% if view.sort == value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
     <label for="filter">Filter</label>
-    <select id="filter" name="filter">
+    <select id="filter" name="target_filter">
       {% for value, label in (("all", "All"), ("selected", "Selected"), ("deselected", "Deselected")) %}
         <option value="{{ value }}"{% if view.filter == value %} selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
-    <button type="submit">Apply view</button>
-  </form>
-  {% if page.total %}
-  <form method="post" action="/review/selection?sort={{ view.sort }}&amp;filter={{ view.filter }}&amp;page={{ view.page }}">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <input type="hidden" name="run_id" value="{{ page.run.id }}">
+    <button type="submit" name="action" value="apply_view">Apply view</button>
+    </div>
+    {% if page.total %}
     {% if page.items %}
+    <p>Save changes before opening a preview.</p>
     <fieldset>
       <legend>Photos on page {{ view.page }}</legend>
       <div class="review-grid">
@@ -51,16 +52,22 @@
       <button type="submit" name="action" value="deselect_all">Deselect all</button>
       {% if view.sort == "random" %}<button type="submit" name="action" value="shuffle">Shuffle again</button>{% endif %}
     </div>
+    {% else %}
+    <p>No photos matched this search.</p>
+    {% endif %}
+    {% if page.pages > 1 %}
+    <nav class="review-controls" aria-label="Gallery pages">
+      {% if view.page > 1 %}
+        {% if page.items %}<button type="submit" name="goto_page" value="{{ view.page - 1 }}">Previous page</button>
+        {% else %}<a rel="prev" href="{{ url(view, page=view.page - 1) }}">Previous page</a>{% endif %}
+      {% endif %}
+      <span>Page {{ view.page }} of {{ page.pages }}</span>
+      {% if view.page < page.pages %}
+        {% if page.items %}<button type="submit" name="goto_page" value="{{ view.page + 1 }}">Next page</button>
+        {% else %}<a rel="next" href="{{ url(view, page=view.page + 1) }}">Next page</a>{% endif %}
+      {% endif %}
+    </nav>
+    {% endif %}
   </form>
-  {% else %}
-  <p>No photos matched this search.</p>
-  {% endif %}
-  {% if page.pages > 1 %}
-  <nav class="review-controls" aria-label="Gallery pages">
-    {% if view.page > 1 %}<a rel="prev" href="{{ url(view, page=view.page - 1) }}">Previous page</a>{% endif %}
-    <span>Page {{ view.page }} of {{ page.pages }}</span>
-    {% if view.page < page.pages %}<a rel="next" href="{{ url(view, page=view.page + 1) }}">Next page</a>{% endif %}
-  </nav>
-  {% endif %}
 </div>
 {% endblock %}
