@@ -2,6 +2,7 @@ import asyncio
 import json
 import socket
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -114,12 +115,13 @@ class Server:
         )
 
     def run(
-        self, engine: Engine, query: DiscoveryQuery, *, timezone: str = "UTC"
+        self, engine: Engine, query: DiscoveryQuery, *, timezone: str = "UTC", cap: int = 2000
     ) -> discovery.DiscoveryResult:
         settings = load_settings(
             immich_url="https://immich.example.invalid",
             immich_api_key="synthetic-key",
             timezone=timezone,
+            discovery_max_results=cap,
         )
 
         async def run() -> discovery.DiscoveryResult:
@@ -288,24 +290,64 @@ def test_filters_and_per_user_exclusions(engine: Engine, caplog: pytest.LogCaptu
         assert private not in caplog.text + repr(first)
 
 
-def test_truncation_stops_cursor_and_bounds_rejected_pages(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_configured_result_cap_distinguishes_complete_and_stops_pages(engine: Engine) -> None:
     _save(engine)
-    monkeypatch.setattr(discovery, "_MAX_KEPT", 1)
     valid = _asset(1, "2025-03-01T12:00:00Z")
     query = _query(month=3)
     server = Server([valid], [valid])
-    result = server.run(engine, query)
-    assert result.truncated and len(result.items) == len(server.searches) == 1
-    assert not Server([valid]).run(engine, query).truncated
-    monkeypatch.setattr(discovery, "_MAX_PAGES", 1)
-    server = Server([], [], [valid])
-    result = server.run(engine, query)
-    assert result.truncated and not result.items and len(server.searches) == 1
-    monkeypatch.setattr(discovery, "_MAX_SCANNED", 1)
-    result = Server([_asset(2, "2024-04-01T12:00:00Z"), valid]).run(engine, query)
-    assert result.truncated and not result.items and result.outside_month == 1
+    limited = server.run(engine, query, cap=1)
+    assert limited.stop_reason == "result_cap" and limited.truncated
+    assert len(limited.items) == len(server.searches) == 1
+    one_page = Server([valid]).run(engine, query, cap=1)
+    assert one_page.stop_reason == "complete" and not one_page.truncated
+    overflow = Server([valid, _asset(2, "2025-03-01T12:00:00Z")]).run(engine, query, cap=1)
+    assert overflow.stop_reason == "result_cap" and len(overflow.items) == 1
+    assert discovery.discovery_limit_message(one_page) is None
+    assert "1 matching photo." in (discovery.discovery_limit_message(limited) or "")
+    large = replace(limited, items=limited.items * 2000)
+    assert "2,000 matching photos." in (discovery.discovery_limit_message(large) or "")
+
+
+def test_scan_and_page_caps_have_distinct_reasons(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save(engine)
+    monkeypatch.setattr(discovery, "_MIN_SCAN_BUDGET", 1)
+    query = _query(month=3)
+    valid = _asset(1, "2025-03-01T12:00:00Z")
+    server = Server([], [valid])
+    pages = server.run(engine, query, cap=1)
+    assert pages.stop_reason == "page_cap" and len(server.searches) == 1
+    rejected = [_asset(i, "2025-04-01T12:00:00Z") for i in range(2, 14)]
+    server = Server(rejected, [valid])
+    scanned = server.run(engine, query, cap=1)
+    assert scanned.stop_reason == "scan_cap" and len(server.searches) == 1
+    assert not scanned.items and scanned.outside_month == 12
+    assert "asset scan limit" in (discovery.discovery_limit_message(scanned) or "")
+    assert "page limit" in (discovery.discovery_limit_message(pages) or "")
+
+
+def test_duplicates_and_exclusions_do_not_consume_result_slots(engine: Engine) -> None:
+    _save(engine)
+    with engine.begin() as db:
+        db.execute(
+            users.insert().values(
+                id=1,
+                username="Fixture",
+                username_key="fixture",
+                password_hash="synthetic-hash",  # noqa: S106 - synthetic fixture
+                role="user",
+            )
+        )
+        db.execute(exclusions.insert().values(user_id=1, asset_id=_id(1)))
+    excluded = _asset(1, "2025-03-01T12:00:00Z")
+    first = _asset(2, "2025-03-01T11:00:00Z")
+    second = _asset(3, "2025-03-01T10:00:00Z")
+    server = Server([excluded, first], [first, second], [])
+    result = server.run(engine, _query(month=3), cap=2)
+    assert result.stop_reason == "result_cap" and len(server.searches) == 2
+    assert [item.id for item in result.items] == [_id(2), _id(3)]
+    assert result.duplicates == result.excluded == 1
 
 
 def test_client_rejects_absent_capture_date_and_nested_or(engine: Engine) -> None:

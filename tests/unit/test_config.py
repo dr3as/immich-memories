@@ -228,3 +228,22 @@ def test_non_value_errors_use_controlled_text(caplog: pytest.LogCaptureFixture) 
         load_settings(timezone={"nested": FAKE_KEY})
     _assert_sanitized(excinfo.value, caplog)
     assert "invalid value (string_type)" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("raw", ["0", "10001", "1.5", "bad"])
+def test_discovery_result_cap_rejects_invalid_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_DISCOVERY_MAX_RESULTS", raw)
+    with pytest.raises(ConfigError, match="IMMICH_MEMORIES_DISCOVERY_MAX_RESULTS"):
+        load_settings()
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 2000), ("1", 1), ("10000", 10000)])
+def test_discovery_result_cap_loads_environment(
+    monkeypatch: pytest.MonkeyPatch, raw: str | None, expected: int
+) -> None:
+    monkeypatch.delenv("IMMICH_MEMORIES_DISCOVERY_MAX_RESULTS", raising=False)
+    if raw is not None:
+        monkeypatch.setenv("IMMICH_MEMORIES_DISCOVERY_MAX_RESULTS", raw)
+    assert load_settings().discovery_max_results == expected
