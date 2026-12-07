@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Immich Memories{% endblock %}</title>
+  <link rel="stylesheet" href="/static/auth.css">
+</head>
+<body>
+<main>
+  {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

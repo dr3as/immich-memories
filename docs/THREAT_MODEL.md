@@ -42,12 +42,12 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control |
 |---|---|
 | Unauthenticated access to photos/exports | Auth required on every route except `/healthz`, login and static assets; deny-by-default router dependency; tests enumerate routes |
-| Brute force | Argon2id hashing, per-IP + global login rate limiting, constant-time compare |
-| Session fixation / theft | New session ID on login, `HttpOnly`, `Secure` (when HTTPS), `SameSite=Strict`, idle + absolute timeout, server-side session store |
-| CSRF | Synchronizer token on all state-changing requests (HTMX sends header), `SameSite=Strict`, Origin check |
+| Brute force | Argon2id hashing, per-IP and normalized username ceiling plus a global per-process ceiling; bounded password workers; verify a dummy hash for unknown users |
+| Session fixation / theft | New session ID on login and account change, SHA-256 session IDs at rest, strict cookies, idle and absolute timeouts; account changes revoke other sessions |
+| CSRF | Per-session synchronizer token on mutations, signed double-submit token at login, same-origin Origin/Referer validation and Fetch Metadata when present. `Referrer-Policy: same-origin` preserves the origin on local browser form submissions and suppresses cross-site referrers |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
 | Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning while unchanged; login rate limiting |
-| Privilege escalation between users | Role checks on user management and owner-scoped queries in #6. Users can only read or change their own settings, exclusions, export profiles and jobs. The last admin cannot be removed. |
+| Privilege escalation between users | Admin role re-read on each request. User management and owner-scoped queries are enforced when those routes are added. Users can only read or change their own settings, exclusions, export profiles and jobs. The last admin cannot be removed. |
 
 ### 4.2 API credentials
 

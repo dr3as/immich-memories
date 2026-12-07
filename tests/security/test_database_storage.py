@@ -1,7 +1,7 @@
 import ast
 from pathlib import Path
 
-from sqlalchemy import Boolean
+from sqlalchemy import Boolean, String
 
 from app.database.schema import metadata
 
@@ -10,9 +10,16 @@ def test_no_secret_columns_besides_password_hash() -> None:
     forbidden = ("api_key", "apikey", "token", "secret", "credential", "password")
     for table in metadata.tables.values():
         for column in table.columns:
+            if (table.name, column.name) == ("sessions", "csrf_token"):
+                assert isinstance(column.type, String)
+                assert column.type.length == 43
+                continue
             if (table.name, column.name) == ("users", "password_hash"):
                 continue
-            if (table.name, column.name) == ("users", "must_change_password"):
+            if (table.name, column.name) in {
+                ("users", "must_change_password"),
+                ("sessions", "password_change_only"),
+            }:
                 assert isinstance(column.type, Boolean)
                 continue
             assert not any(word in column.name.lower() for word in forbidden), column.name

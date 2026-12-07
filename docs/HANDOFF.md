@@ -7,65 +7,62 @@ No secrets or private user information.
 
 - **Date:** 2026-12-07
 - **Last agent:** Codex
-- **Active milestone:** v0.1.0 – Foundation
-- **Current branch:** `feat/5-connection-test` from `main` at `81632e2`
-- **Related issues:** #5 (connection checks), #6 (auth), #9 (discovery)
-- PRs #27 and #29 are merged. PR #30 is ready for re-review.
+- **Current branch:** `feat/6-auth-core` from merged `main` at `2be7d0c`
+- **Related issues:** #6 (authentication), #9 (discovery), #15 (export routes)
+- PR #31 implements authentication and sessions. Claude Code regenerated the
+  lock in `e506f31` and verified the Docker and Compose smoke tests on that head.
+  Start PR B from main only after the owner merges PR A.
 
 ## Recently completed
 
-- Added an immutable Immich connection report, background startup check and
-  `python -m app.check_connection` CLI. Startup publishes the report on
-  `app.state.connection_report` and logs finding codes and severities.
-- The check verifies the server, key, scopes and account with the existing
-  read-only allowlist. It warns about `all`, excess scopes, admin accounts and
-  plain HTTP. It uses the merged database schema and adds no HTTP routes.
-- A conditional SQLite upsert records the account UUID and version. A mismatch
-  preserves the saved identity and produces a blocking finding. ADR-0014
-  proposes the account UUID as the available identity boundary.
-- Addressed PR #30 feedback. URL normalization preserves plain-HTTP warnings,
-  certificate failures stop immediately, unexpected startup check failures
-  produce a sanitized report, and key rejection mentions both key settings.
+- Added the `0002_sessions` migration, transactional bootstrap and settings
+  creation, Argon2id verification, and session expiry and rotation.
+- Added deny-by-default auth, account forms, login and session CSRF,
+  throttling, and explicitly trusted proxy support. No photo or admin routes
+  ship in PR A.
+- Documented first local login, cookie behavior, timeouts and proxy setup.
+  ADR-0015 proposes signed double-submit protection for login.
+- Addressed review feedback with same-origin referrers, threaded authentication
+  database work, throttled session activity writes and a one-time TLS-proxy
+  diagnostic.
 
-## Tests actually executed (Codex sandbox, Python 3.13.5)
-
-Used the cached locked environment with `UV_NO_SYNC=1`.
+## Tests executed (Codex sandbox, Python 3.13.5)
 
 | Command | Result |
 |---|---|
 | `uv run ruff check .` | All checks passed |
-| `uv run ruff format --check .` | 38 files already formatted |
-| `uv run mypy` | Success: no issues found in 22 source files |
-| `timeout 15s uv run pytest` | Exit 124 at the existing Starlette TestClient cases |
-| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 155 passed, 5 deselected, 1 warning in 3.88s |
+| `uv run ruff format --check .` | 42 files already formatted |
+| `uv run mypy` | Success: no issues found in 26 source files |
+| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 176 passed, 5 deselected, 1 warning in 14.55s |
 | `uv run bandit -r app` | No issues identified |
-| `timeout 20s uv run pip-audit --strict` | Exit 1. Sandbox DNS could not resolve PyPI. |
 
-The sandbox blocks the socketpair wakeup used by TestClient. The connection
-tests execute the same SQLite transaction inline when this restriction prevents a
-thread wakeup. CI can exercise the real thread handoff and run the full suite and
-audit. The warning is the existing Starlette HTTPX TestClient deprecation.
+Used the cached locked packages with `UV_NO_SYNC=1`. The documented filter
+skips existing TestClient cases because of the sandbox socketpair restriction.
+The auth integration tests use HTTPX ASGITransport, with worker functions run
+inline when cross-thread wakeups are unavailable.
 
-## Outstanding security concerns and limitations
+## Open concerns
 
-- #6 adds sessions, password hashing and first-login bootstrap. It must create
-  each user’s settings in the same transaction and scope settings, exclusions,
-  profiles and jobs to their owner. Readers must use stored settings.
-- #6 should use `normalize_username()` both for lookup and for the stored key.
-  #6/#15 must remove export files and job rows before deleting a user with jobs.
-- Only `/healthz` is exposed. The connection UI and admin identity resolution
-  are future work. Before searching, #9 must call `GET /users/me` and compare
-  its UUID with the saved instance row. Refuse if the row is missing, the UUID
-  differs, or verification fails. Do not rely on `app.state.connection_report`.
-- Identical account UUIDs on cloned servers cannot be distinguished with the
-  allowlisted endpoints. Live Immich verification remains #22.
-- Plain HTTP is allowed on a LAN and generates a warning. SQLite backups share
-  the data volume and rely on file permissions for local protection.
+- Keep the default deployment loopback-only through the first password change.
+  Remote access before that can let someone claim the default account.
+- PR B adds admin user management, the bootstrap warning banner, last-admin
+  protection, and the remaining recovery documentation. Protect the admin
+  router with an explicit role dependency in addition to the central
+  `/admin` prefix guard. Issue #6 stays open.
+- When the Playwright suite in `tests/e2e` is introduced, cover the real
+  browser login, forced password change and logout sequence.
+- The global 60-attempt login ceiling can temporarily block legitimate logins
+  during a sustained attack. Attempts resume after the window resets.
+- #6/#15 must remove users’ export files and the associated job rows before
+  deleting those users. #15 verifies export-job ownership at the route level.
+- #9 must independently compare the live `/users/me` UUID with the saved
+  instance row. Refuse on missing or mismatched identity or verification error.
+  The startup report is diagnostic only.
 
 ## Recommended next task
 
-Review the issue #5 PR and CI, then implement #6. Discovery stays in #9.
+Re-review PR #31. After owner merge, branch `feat/6-user-management` from main.
 
 ## Files currently being modified
 
-None. PR #30 is ready for re-review.
+None. PR #31 is ready for re-review.

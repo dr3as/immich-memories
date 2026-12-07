@@ -208,7 +208,7 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
     with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0001_initial",
+            "0002_sessions",
         )
 
 
@@ -292,12 +292,12 @@ def test_pending_migrations_roll_back_together(
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
     versions = migrations / "versions"
-    (versions / "r0002_fixture.py").write_text(
+    (versions / "r0003_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0002_fixture"
-down_revision = "0001_initial"
+revision = "0003_fixture"
+down_revision = "0002_sessions"
 
 def upgrade():
     op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
@@ -305,12 +305,12 @@ def upgrade():
     op.execute(settings.update().values(keep_camera=True))
 """
     )
-    (versions / "r0003_fixture.py").write_text(
+    (versions / "r0004_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0003_fixture"
-down_revision = "0002_fixture"
+revision = "0004_fixture"
+down_revision = "0003_fixture"
 
 def upgrade():
     op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
@@ -323,7 +323,7 @@ def upgrade():
 
     with closing(sqlite3.connect(data / _FILENAME)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0001_initial",)
+            ("0002_sessions",)
         ]
         assert db.execute(
             "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)

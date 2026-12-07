@@ -214,3 +214,18 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   establishes account continuity and cannot independently prove server identity.
 - **Reconsider if:** A stable server identifier becomes available through an
   approved operation.
+
+## ADR-0015 – Protect login with a signed double-submit token
+
+- **Status:** Proposed
+- **Decision:** Issue a ten-minute random token signed with a process-local HMAC
+  key. Deliver it to the login form and an HttpOnly SameSite=Strict cookie. Check
+  the signature, expiry, cookie and submitted token, and the request origin.
+  Authenticated requests use a synchronizer token stored on the session.
+- **Rationale:** Validating login CSRF before password verification avoids
+  storing anonymous sessions. A client cannot mint its own signed cookie.
+- **Trade-offs:** Restarting the process invalidates outstanding login forms.
+  The default deployment runs one worker. Multi-worker use would need a common
+  signing key or request affinity.
+- **Reconsider if:** The application supports multiple workers or replaces
+  local login with an external identity provider.

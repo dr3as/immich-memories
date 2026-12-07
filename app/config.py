@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import stat
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -103,7 +104,33 @@ class Settings(BaseSettings):
         gt=0,
         description="Maximum bytes per Immich download or thumbnail.",
     )
+    session_idle_seconds: int = Field(default=7200, gt=0, le=2592000)
+    session_absolute_seconds: int = Field(default=86400, gt=0, le=2592000)
+    trusted_proxies: str = ""
     timezone: str = "UTC"
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _validate_trusted_proxies(cls, value: str) -> str:
+        if not value.strip():
+            return ""
+        try:
+            return ",".join(
+                str(ip_network(entry) if "/" in entry else ip_address(entry))
+                for entry in (part.strip() for part in value.split(","))
+            )
+        except ValueError:
+            raise ValueError("Trusted proxies must be comma-separated IPs or CIDRs") from None
+
+    @model_validator(mode="after")
+    def _validate_session_timeouts(self) -> Settings:
+        if self.session_idle_seconds > self.session_absolute_seconds:
+            raise ValueError(
+                "IMMICH_MEMORIES_SESSION_IDLE_SECONDS must not exceed "
+                "IMMICH_MEMORIES_SESSION_ABSOLUTE_SECONDS"
+            )
+        return self
+
     data_dir: Path = Path("/data")
 
     @field_validator("immich_url")

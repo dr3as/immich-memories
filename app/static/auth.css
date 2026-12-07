@@ -1,0 +1,6 @@
+:root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+main { max-width: 30rem; margin: 10vh auto; padding: 1.25rem; }
+form { display: grid; gap: .5rem; margin-block: 1rem; }
+input, button { font: inherit; padding: .5rem; }
+button { justify-self: start; }
+[role="alert"] { border-inline-start: .25rem solid; padding-inline-start: .75rem; }

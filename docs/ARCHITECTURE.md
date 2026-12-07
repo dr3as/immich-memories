@@ -67,12 +67,12 @@ Modules are created when they get real code (no empty placeholders).
 | `export_profiles` | User ID, name unique within that user, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
 | `export_jobs` | Job UUID, owner FK, status, UTC timestamps, snapshot of export choices and output basename |
 | `asset_hashes` | Shared cache of asset UUID, Immich checksum, perceptual hash and UTC computation time |
+| `sessions` | Hashed session ID, user FK, expiry timestamps, CSRF token and password-change restriction |
 | `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |
 
 Settings, exclusions, profiles and jobs are scoped to their owner (ADR-0006).
 The settings, exclusions and profiles are deleted with that user. Export jobs
-block user deletion until job files and rows have been removed. Authentication,
-sessions and owner-scoped queries follow in #6. Settings outside the initial
+block user deletion until job files and rows have been removed. Authentication and sessions are implemented in #6 PR A. User management follows in PR B, and feature queries must be scoped to their owner. Settings outside the initial
 typed columns are added with the features that use them. The instance row and export snapshots hold no connection secrets.
 
 ## Technology choices vs. specification
