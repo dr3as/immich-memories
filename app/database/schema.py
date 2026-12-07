@@ -202,3 +202,18 @@ asset_hashes = sa.Table(
     ),
     sa.Index("ix_asset_hashes_checksum", "checksum"),
 )
+
+
+sessions = sa.Table(
+    "sessions",
+    metadata,
+    sa.Column("id", sa.String(64), primary_key=True),
+    sa.Column("user_id", sa.Integer, sa.ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    sa.Column("created_at", UTCDateTime(), nullable=False),
+    sa.Column("last_seen_at", UTCDateTime(), nullable=False),
+    sa.Column("absolute_expires_at", UTCDateTime(), nullable=False),
+    sa.Column("password_change_only", sa.Boolean, nullable=False),
+    sa.Column("csrf_token", sa.String(43), nullable=False),
+    sa.CheckConstraint("password_change_only IN (0, 1)", name="ck_sessions_restricted"),
+    sa.Index("ix_sessions_user", "user_id"),
+)
