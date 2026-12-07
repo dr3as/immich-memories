@@ -133,6 +133,21 @@ host proxy and a container. HTTPS requests use Secure, HttpOnly, SameSite=Strict
 cookies with a `__Host-` prefix. Loopback HTTP uses separate HttpOnly,
 SameSite=Strict cookies so the first login works on the default deployment.
 
+### Troubleshooting authentication
+
+If forms return an empty 403 behind a TLS proxy, check the startup configuration
+and server logs. An HTTPS Origin received by the app as HTTP logs one warning per
+process. Configure `IMMICH_MEMORIES_TRUSTED_PROXIES` for the actual proxy IP,
+preserve the external Host, and forward the HTTPS scheme.
+
+Session activity is recorded at most once per minute by default. For shorter
+idle timeouts, the refresh interval is half the idle timeout if that is less
+than a minute. An idle session can expire up to one refresh interval earlier
+than its most recent request would imply. Absolute expiry is unaffected.
+
+A sustained attacker can saturate the global login limit and temporarily block
+other login attempts until the current window resets.
+
 ## Resource limits
 
 The example deployment limits the container to 2 CPUs, 1 GiB RAM and 256 processes,
