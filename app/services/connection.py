@@ -34,7 +34,8 @@ REQUIRED_PERMISSIONS = frozenset(
     {"user.read", "person.read", "asset.read", "asset.view", "asset.download"}
 )
 _PERMISSION_NAME = re.compile(r"[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)+", re.ASCII)
-_logger = logging.getLogger(__name__)
+# Inherit the production server handler so successful checks are visible at INFO.
+_logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
 
 class Status(StrEnum):

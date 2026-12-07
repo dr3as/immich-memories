@@ -34,7 +34,7 @@ Used the cached locked environment with `UV_NO_SYNC=1`.
 | `uv run ruff format --check .` | 38 files already formatted |
 | `uv run mypy` | Success: no issues found in 22 source files |
 | `timeout 15s uv run pytest` | Exit 124 at the existing Starlette TestClient cases |
-| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 149 passed, 5 deselected, 1 warning in 3.59s |
+| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 149 passed, 5 deselected, 1 warning in 3.31s |
 | `uv run bandit -r app` | No issues identified |
 | `timeout 20s uv run pip-audit --strict` | Exit 1. Sandbox DNS could not resolve PyPI. |
 
