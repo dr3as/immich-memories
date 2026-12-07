@@ -292,11 +292,11 @@ def test_lifespan_runs_connection_check_without_blocking(
 
         original_check = check_connection
 
-        async def injected(settings: Settings) -> ConnectionReport:
+        async def injected(settings: Settings, client: ImmichClient | None) -> ConnectionReport:
             nonlocal checks
             checks += 1
-            async with ImmichClient(settings, transport=httpx.MockTransport(ping)) as client:
-                return await original_check(settings, client)
+            assert client is not None
+            return await original_check(settings, client)
 
         original_sleep = asyncio.sleep
 
@@ -307,6 +307,10 @@ def test_lifespan_runs_connection_check_without_blocking(
 
         monkeypatch.setattr(asyncio, "sleep", no_retry_delay)
         monkeypatch.setattr("app.main.check_connection", injected)
+        monkeypatch.setattr(
+            "app.main.ImmichClient",
+            lambda settings: ImmichClient(settings, transport=httpx.MockTransport(ping)),
+        )
         app = create_app(_settings(tmp_path))
         async with asyncio.timeout(5), app.router.lifespan_context(app):
             await reached_ping.wait()
@@ -358,7 +362,7 @@ def test_lifespan_records_unexpected_failure(
     async def run() -> None:
         attempted = asyncio.Event()
 
-        async def fail(settings: Settings) -> ConnectionReport:
+        async def fail(settings: Settings, client: ImmichClient | None) -> ConnectionReport:
             attempted.set()
             raise RuntimeError(_KEY)
 

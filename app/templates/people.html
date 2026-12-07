@@ -3,6 +3,7 @@
 {% block content %}
 <h1>Select people</h1>
 <p><a href="/">Home</a></p>
+{% if error and not listing %}<p><a href="{{ people_url }}">Reload people</a></p>{% endif %}
 {% if listing %}
   {% if listing.stale_count %}
     <p role="status">{{ listing.stale_count }} saved {{ "person is" if listing.stale_count == 1 else "people are" }} no longer available. Saving removes them from your selection.</p>

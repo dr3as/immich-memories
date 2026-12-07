@@ -35,7 +35,8 @@ from app.database.schema import (
     users,
 )
 from app.main import create_app
-from app.services.immich import ImmichClient
+from app.services.connection import ConnectionReport
+from app.services.immich import _CONCURRENCY, ImmichClient
 
 _INITIAL = "admin"
 _CHANGED = "a much longer synthetic passphrase"
@@ -890,6 +891,12 @@ _PNG = b64decode(
 
 class _PeopleServer:
     account = _DIRECTORY_ACCOUNT
+    clock = 0.0
+    identity_status = 200
+    list_status = 200
+    active = 0
+    peak = 0
+    closed = False
     mime = "image/png"
     status = 200
     content = _PNG
@@ -897,12 +904,26 @@ class _PeopleServer:
     def __init__(self) -> None:
         self.paths: list[str] = []
         self.list_pages: list[int] = []
+        self.clients: list[ImmichClient] = []
+
+    async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.active += 1
+        self.peak = max(self.active, self.peak)
+        try:
+            await asyncio.sleep(0.001)
+            return self.respond(request)
+        finally:
+            self.active -= 1
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         self.paths.append(request.url.path)
         if request.url.path == "/api/users/me":
-            return httpx.Response(200, json={"id": str(self.account), "isAdmin": False})
+            return httpx.Response(
+                self.identity_status, json={"id": str(self.account), "isAdmin": False}
+            )
         if request.url.path == "/api/people":
+            if self.list_status != 200:
+                return httpx.Response(self.list_status, content=b"Synthetic upstream body")
             assert request.url.params["withHidden"] == "false"
             page = int(request.url.params["page"])
             self.list_pages.append(page)
@@ -934,10 +955,23 @@ def _people_app(
 ) -> tuple[FastAPI, _PeopleServer]:
     server = _PeopleServer()
 
-    def client(config: Settings) -> ImmichClient:
-        return ImmichClient(config, transport=httpx.MockTransport(server.respond))
+    class Transport(httpx.MockTransport):
+        async def aclose(self) -> None:
+            server.closed = True
+            await super().aclose()
 
-    monkeypatch.setattr("app.core.people_web.ImmichClient", client)
+    def client(config: Settings) -> ImmichClient:
+        instance = ImmichClient(config, transport=Transport(server.handle))
+        server.clients.append(instance)
+        return instance
+
+    async def startup_check(settings: Settings, client: ImmichClient | None) -> ConnectionReport:
+        assert client is server.clients[0]
+        return ConnectionReport(())
+
+    monkeypatch.setattr("app.main.ImmichClient", client)
+    monkeypatch.setattr("app.main.check_connection", startup_check)
+    monkeypatch.setattr("app.services.identity.monotonic", lambda: server.clock)
     app = _app(
         tmp_path,
         immich_url="https://immich.example.invalid",
@@ -973,7 +1007,7 @@ def test_people_preferences_are_private_and_stale_entries_prune_on_save(
             db.execute(selected_people.insert().values(user_id=1, person_id=stale, position=0))
 
         async def run() -> None:
-            async with _client(app) as first, _client(app) as second:
+            async with _running(app) as first, _client(app) as second:
                 await _login(first)
                 await _change(first, _INITIAL, _CHANGED)
                 await _login(second, "Fixture", _NEXT)
@@ -1028,7 +1062,7 @@ def test_people_post_csrf_limit_and_identity(
     app, server = _people_app(tmp_path, monkeypatch)
 
     async def run() -> None:
-        async with _client(app) as client:
+        async with _running(app) as client:
             await _login(client, "Fixture", _NEXT)
             page = await client.get("/people")
             number_of_calls = len(server.paths)
@@ -1043,8 +1077,11 @@ def test_people_post_csrf_limit_and_identity(
             assert denied.status_code == 403
             denied = await client.post("/people", data=values, headers=headers)
             assert denied.status_code == 422
-            assert len(server.paths) == number_of_calls
+            assert 'role="alert">Choose at most 25 people.' in denied.text
+            assert len(server.paths) == number_of_calls + 3
 
+            server.clock += 60
+            number_of_calls = len(server.paths)
             server.account = UUID(int=403, version=4)
             failed = await client.get("/people")
             assert failed.status_code == 503 and "account changed" in failed.text
@@ -1060,7 +1097,7 @@ def test_thumbnail_proxy_validates_auth_uuid_type_and_size(
     url = f"/people/{_PERSON_IDS[0]}/thumbnail"
 
     async def run() -> None:
-        async with _client(app) as client:
+        async with _running(app) as client:
             assert (await client.get(url)).status_code == 401
             assert server.paths == []
             await _login(client, "Fixture", _NEXT)
@@ -1088,6 +1125,7 @@ def test_thumbnail_proxy_validates_auth_uuid_type_and_size(
                 secret not in caplog.text + unsafe.text + oversized.text
                 for secret in ("immich.example.invalid", "synthetic-key", "Synthetic upstream body")
             )
+            server.clock += 60
             server.account = UUID(int=403, version=4)
             server.paths.clear()
             assert (await client.get(url)).status_code == 502
@@ -1113,7 +1151,7 @@ def test_people_save_preserves_unscanned_and_filtered_saved_choices(
         monkeypatch.setattr("app.services.people._MAX_SCANNED", 2)
 
         async def run() -> None:
-            async with _client(app) as client:
+            async with _running(app) as client:
                 await _login(client, "Fixture", _NEXT)
                 page = await client.get("/people")
                 assert "Only part of the people list" in page.text
@@ -1132,3 +1170,77 @@ def test_people_save_preserves_unscanned_and_filtered_saved_choices(
             ).all() == list(_PERSON_IDS[:3])
     finally:
         engine.dispose()
+
+
+def test_thumbnail_burst_shares_pool_and_identity_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+    url = f"/people/{_PERSON_IDS[0]}/thumbnail"
+
+    async def run() -> None:
+        async with _running(app) as client:
+            assert (await _login(client, "Fixture", _NEXT)).status_code == 303
+            responses = await asyncio.gather(*(client.get(url) for _ in range(60)))
+            assert all(response.status_code == 200 for response in responses)
+            assert len(server.paths) == 61
+            assert server.paths.count("/api/users/me") == 1
+            assert 1 < server.peak <= _CONCURRENCY
+            assert [app.state.immich_client] == server.clients
+            assert not server.closed
+
+            server.clock += 60
+            server.account = UUID(int=403, version=4)
+            assert (await client.get(url)).status_code == 502
+            assert server.paths[-1] == "/api/users/me"
+            server.identity_status = 401
+            assert (await client.get(url)).status_code == 502
+            assert server.paths[-2:] == ["/api/users/me"] * 2
+            server.identity_status = 200
+            server.account = _DIRECTORY_ACCOUNT
+            assert (await client.get(url)).status_code == 200
+            assert server.paths.count("/api/users/me") == 4
+        assert server.closed and app.state.immich_client is None
+
+    asyncio.run(run())
+
+
+def test_people_post_errors_render_html_and_preserve_valid_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            await _login(client, "Fixture", _NEXT)
+            page = await client.get("/people")
+            headers = _browser(page)
+            person = str(_PERSON_IDS[0])
+            values = {"csrf_token": _csrf(page), "person_id": [person, "<invalid-uuid>"]}
+            invalid = await client.post("/people", data=values, headers=headers)
+            assert invalid.status_code == 422 and "Select valid people." in invalid.text
+            assert f'value="{person}" checked' in invalid.text
+            values["person_id"] = [person] * 26
+            over_limit = await client.post("/people", data=values, headers=headers)
+            assert over_limit.status_code == 422 and "Choose at most 25 people." in over_limit.text
+            assert f'value="{person}" checked' in over_limit.text
+            values["person_id"] = [person]
+            server.list_status = 403
+            upstream = await client.post("/people", data=values, headers=headers)
+            assert upstream.status_code == 502 and "Could not save people." in upstream.text
+            server.clock += 60
+            server.account = UUID(int=403, version=4)
+            mismatch = await client.post("/people", data=values, headers=headers)
+            assert mismatch.status_code == 503 and "account changed" in mismatch.text
+            for response in (invalid, over_limit, upstream, mismatch):
+                assert response.headers["content-type"].startswith("text/html")
+                assert 'role="alert"' in response.text
+                for detail in (
+                    "Synthetic upstream body",
+                    "synthetic-key",
+                    "immich.example.invalid",
+                    "<invalid-uuid>",
+                ):
+                    assert detail not in response.text
+
+    asyncio.run(run())
