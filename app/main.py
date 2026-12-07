@@ -7,11 +7,15 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
+from sqlalchemy.exc import SQLAlchemyError
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app import __version__
 from app.config import Settings, load_settings
-from app.database import initialize_database
+from app.core.auth import Auth
+from app.core.auth_web import AuthWeb
+from app.database import create_database_engine, initialize_database
 from app.services.connection import ConnectionReport, check_connection, log_report
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
@@ -41,6 +45,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """
     settings = settings if settings is not None else load_settings()
     initialize_database(settings.data_dir)
+    engine = create_database_engine(settings.data_dir)
+    auth = Auth(engine, settings)
+    auth.bootstrap()
+    auth.clean_expired()
+    web = AuthWeb(auth)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -59,16 +68,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 log_report(report)
             app.state.connection_report = report
 
-        task = asyncio.create_task(run_check())
+        async def clean_sessions() -> None:
+            while True:
+                await asyncio.sleep(1800)
+                try:
+                    await asyncio.to_thread(auth.clean_expired)
+                except SQLAlchemyError as exc:
+                    _logger.error("Session cleanup failed (%s)", type(exc).__name__)
+
+        tasks = (asyncio.create_task(run_check()), asyncio.create_task(clean_sessions()))
         try:
             yield
         finally:
-            task.cancel()
-            with suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            try:
+                for task in tasks:
+                    with suppress(asyncio.CancelledError):
+                        await task
+            finally:
+                engine.dispose()
 
     app = FastAPI(
         lifespan=lifespan,
+        dependencies=[Depends(web.guard)],
         title="Immich Memories",
         version=__version__,
         # Interactive API docs load assets from a CDN; disabled to honour the no-CDN rule.
@@ -93,4 +116,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # Liveness only. Must never reveal configuration or Immich connectivity details.
         return {"status": "ok"}
 
+    web.install(app)
+    if settings.trusted_proxies:
+        app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxies)
     return app
