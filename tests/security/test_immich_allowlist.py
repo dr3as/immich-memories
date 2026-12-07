@@ -79,3 +79,14 @@ def test_invalid_asset_and_person_ids_and_thumbnail_size_stop_before_io() -> Non
                 )
 
     asyncio.run(run())
+
+
+def test_required_permissions_match_contract() -> None:
+    from app.services.connection import REQUIRED_PERMISSIONS
+
+    guide = Path(__file__).parents[2] / "docs" / "IMMICH_API.md"
+    text = guide.read_text()
+    minimum = text.split("**Minimum API key permissions:**", 1)[1].split(". No admin", 1)[0]
+    assert set(re.findall(r"`([a-z.]+)`", minimum)) == REQUIRED_PERMISSIONS
+    rows = re.findall(r"^\| .* \| `([a-z.]+)` \| key \|$", text, re.MULTILINE)
+    assert set(rows) == REQUIRED_PERMISSIONS

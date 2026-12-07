@@ -46,7 +46,7 @@ OPERATIONS = MappingProxyType(
     }
 )
 
-_MINIMUM_VERSION = (3, 2, 0)
+MINIMUM_VERSION = (3, 2, 0)
 _CONCURRENCY = 4
 _ATTEMPTS = 3
 _JITTER = SystemRandom()
@@ -82,6 +82,10 @@ class ImmichConfigurationError(ImmichError):
     pass
 
 
+class ImmichTLSConfigurationError(ImmichConfigurationError):
+    pass
+
+
 class ImmichOperationError(ImmichError):
     pass
 
@@ -103,6 +107,18 @@ class ImmichSchemaError(ImmichError):
 
 
 class ImmichUnavailableError(ImmichError):
+    pass
+
+
+class ImmichTimeoutError(ImmichUnavailableError):
+    pass
+
+
+class ImmichConnectionError(ImmichUnavailableError):
+    pass
+
+
+class ImmichTLSError(ImmichUnavailableError):
     pass
 
 
@@ -147,9 +163,7 @@ class ServerVersion(_Response):
     @property
     def supported(self) -> bool:
         version = self.major, self.minor, self.patch
-        return version > _MINIMUM_VERSION or (
-            version == _MINIMUM_VERSION and self.prerelease is None
-        )
+        return version > MINIMUM_VERSION or (version == MINIMUM_VERSION and self.prerelease is None)
 
 
 class ApiKeyInfo(_Response):
@@ -158,6 +172,7 @@ class ApiKeyInfo(_Response):
 
 class CurrentUser(_Response):
     id: UUID
+    is_admin: bool = Field(alias="isAdmin")
 
 
 class Person(_Response):
@@ -260,6 +275,21 @@ class SearchFilter(SearchClause):
     )
 
 
+def _transport_failure(error: BaseException) -> type[ImmichUnavailableError]:
+    if isinstance(error, (httpx.TimeoutException, TimeoutError)):
+        return ImmichTimeoutError
+    cause: BaseException | None = error
+    seen: set[int] = set()
+    while cause is not None and id(cause) not in seen:
+        if isinstance(cause, ssl.SSLError):
+            return ImmichTLSError
+        seen.add(id(cause))
+        cause = cause.__cause__ or cause.__context__
+    if isinstance(error, httpx.ConnectError):
+        return ImmichConnectionError
+    return ImmichUnavailableError
+
+
 def _retry_after(value: str | None) -> float:
     if not value:
         return 0
@@ -316,6 +346,7 @@ class ImmichClient:
         self._version_lock = asyncio.Lock()
         self._checked_version: ServerVersion | None = None
         self._version_expires_at = 0.0
+        failure: ImmichConfigurationError
         try:
             tls = ssl.create_default_context()
             if settings.immich_ca_bundle is not None:
@@ -329,11 +360,13 @@ class ImmichClient:
                 limits=httpx.Limits(max_connections=_CONCURRENCY),
                 transport=transport,
             )
-        except (OSError, ValueError, httpx.InvalidURL):
-            pass
+        except OSError:
+            failure = ImmichTLSConfigurationError("Could not load the Immich CA bundle")
+        except (ValueError, httpx.InvalidURL):
+            failure = ImmichConfigurationError("Could not configure the Immich URL")
         else:
             return
-        raise ImmichConfigurationError("Could not configure the Immich URL or CA bundle")
+        raise failure
 
     async def __aenter__(self) -> Self:
         return self
@@ -380,6 +413,7 @@ class ImmichClient:
         url = self._http.base_url.join(path.lstrip("/"))
         limit = self._media_limit if media else _MAX_JSON_BYTES
         attempt_seconds = _MEDIA_ATTEMPT_SECONDS if media else _JSON_ATTEMPT_SECONDS
+        failure: type[ImmichUnavailableError] = ImmichUnavailableError
         for attempt in range(_ATTEMPTS):
             # Explicit Request avoids replaying cookies from upstream.
             request = httpx.Request(method, url, headers=headers, params=params, json=body)
@@ -389,19 +423,20 @@ class ImmichClient:
                     result = await self._exchange(request, limit)
             except (httpx.UnsupportedProtocol, httpx.ProxyError):
                 break
-            except (httpx.TransportError, TimeoutError):
-                pass
+            except (httpx.TransportError, TimeoutError) as exc:
+                failure = _transport_failure(exc)
             except (httpx.HTTPError, httpx.InvalidURL):
                 break
             else:
                 if isinstance(result, bytes):
                     return result
+                failure = ImmichUnavailableError
                 delay = result
             if attempt + 1 < _ATTEMPTS:
                 jittered = _JITTER.uniform(0.5, 1.0) * 0.5 * 2**attempt
                 await asyncio.sleep(max(delay, jittered))
         else:
-            raise ImmichUnavailableError("Immich request failed after retries")
+            raise failure("Immich request failed after retries")
         raise ImmichUnavailableError("Immich request failed")
 
     async def _exchange(self, request: httpx.Request, limit: int) -> bytes | float:

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, Response
 
 from app import __version__
 from app.config import Settings, load_settings
 from app.database import initialize_database
+from app.services.connection import check_connection, log_report
 
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
@@ -33,11 +36,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     unreadable secret stops startup instead of hiding behind a green health check.
     Run with ``uvicorn --factory app.main:create_app``.
     """
-    if settings is None:
-        settings = load_settings()
+    settings = settings if settings is not None else load_settings()
     initialize_database(settings.data_dir)
 
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        async def run_check() -> None:
+            report = await check_connection(settings)
+            app.state.connection_report = report
+            log_report(report)
+
+        task = asyncio.create_task(run_check())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
     app = FastAPI(
+        lifespan=lifespan,
         title="Immich Memories",
         version=__version__,
         # Interactive API docs load assets from a CDN; disabled to honour the no-CDN rule.
@@ -46,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    app.state.connection_report = None
 
     @app.middleware("http")
     async def security_headers(
