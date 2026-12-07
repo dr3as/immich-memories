@@ -268,10 +268,10 @@ database edits that introduce default credentials require a restart to detect.
   up to 25 selected people per query.
 - **Rationale:** 1900 covers historical collections while matching the minimum
   plausible capture year. Explicit limits bound request size and backend work.
-- **Trade-offs:** Discovery returns newest-first with internal limits of 2,000
-  kept items, 25,000 inspected rows and 100 pages, including pages that produce
-  no usable items. A truncated result can contain fewer than 2,000 items.
-  Issue #10 owns the configurable result limit and the user-facing message.
+- **Trade-offs:** Discovery returns newest-first. The default limits are 2,000
+  kept items, 25,000 inspected rows and 100 pages. Issue #10 makes the result cap
+  configurable and derives scan and page budgets from it. A scan can stop
+  before filling the kept result slots.
 - **Reconsider if:** Immich supports querying local date parts directly or
   live testing shows a smaller practical limit for filter branches.
 

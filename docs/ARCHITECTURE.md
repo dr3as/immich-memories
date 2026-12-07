@@ -32,7 +32,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Auth | `app/core/auth.py` | Local user accounts (admin/user roles), sessions, CSRF, login rate limiting (ADR-0006) |
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | People | `app/services/people.py`, `app/core/people_web.py` | List visible people, persist per-user choices and proxy authenticated raster thumbnails |
-| Discovery | `app/services/discovery.py` | Verify Immich identity, build widened month windows, filter bounded cursor results and apply per-user exclusions |
+| Discovery | `app/services/discovery.py` | Verify Immich identity, build widened month windows, filter cursor results with configurable result and derived scan/page limits, and apply per-user exclusions |
 | Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
 | Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |

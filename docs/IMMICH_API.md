@@ -192,10 +192,9 @@ server behavior and will be checked against a live server in #22.
 - Discovery accepts up to 25 selected people. The default range begins at
   1900 and excludes the current year. It is capped at 200 year branches
   (ADR-0017).
-- Discovery requests newest-first pages and bounds each run at 2,000 kept
-  results, 25,000 inspected rows and 100 pages. The report marks remaining
-  work as truncated when a bound stops scanning. Its counters cover the
-  rows it inspected.
+- Discovery requests newest-first pages with a configurable result cap
+  and derived scan and page budgets. The report identifies which limit
+  stopped the run. Its counters cover the rows it inspected.
 
 ### Response fields used
 
