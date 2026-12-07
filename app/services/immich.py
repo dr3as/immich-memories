@@ -255,17 +255,19 @@ class TakenAt(_Filter):
         return self
 
 
-class SearchClause(_Filter):
+class SearchFilterBranch(_Filter):
+    taken_at: TakenAt = Field(alias="takenAt")
+
+
+class SearchFilter(_Filter):
+    """Photo discovery filter. The caller supplies people and date windows."""
+
     taken_at: TakenAt | None = Field(
         default=None, alias="takenAt", exclude_if=lambda value: value is None
     )
-    any_of: tuple[SearchClause, ...] | None = Field(
+    any_of: tuple[SearchFilterBranch, ...] | None = Field(
         default=None, alias="or", exclude_if=lambda value: value is None, min_length=1
     )
-
-
-class SearchFilter(SearchClause):
-    """Photo discovery filter. The caller supplies people and date windows."""
 
     type: ImageOnly = Field(default_factory=ImageOnly)
     visibility: TimelineOnly = Field(default_factory=TimelineOnly)
@@ -543,7 +545,7 @@ class ImmichClient:
         )
 
     async def iter_search_pages(
-        self, search_filter: SearchFilter, *, size: int = 250
+        self, search_filter: SearchFilter, *, size: int = 250, newest_first: bool = False
     ) -> AsyncIterator[SearchAssetPage]:
         if not 1 <= size <= 1000:
             raise ImmichOperationError("Invalid Immich search size")
@@ -551,7 +553,7 @@ class ImmichClient:
             "size": size,
             "withPeople": True,
             "withExif": False,
-            "orderBy": {"field": "localDateTime", "direction": "asc"},
+            "orderBy": {"field": "localDateTime", "direction": "desc" if newest_first else "asc"},
             "filter": search_filter.model_dump(mode="json", by_alias=True),
         }
         await self.require_supported_version()

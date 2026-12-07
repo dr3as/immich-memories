@@ -1,0 +1,233 @@
+"""Search one historical calendar month across years for an authenticated user."""
+
+import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from itertools import batched
+from typing import Annotated
+from uuid import UUID
+
+from pydantic import UUID4, BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.engine import Engine
+
+from app.config import Settings
+from app.database.schema import exclusions, instance
+from app.services.immich import (
+    Asset,
+    ImmichClient,
+    PersonIds,
+    SearchFilter,
+    SearchFilterBranch,
+    TakenAt,
+)
+
+_MIN_YEAR = 1900
+_MAX_YEARS = 200
+_MAX_PEOPLE = 25
+_MAX_KEPT = 2_000
+_MAX_SCANNED = 25_000
+_MAX_PAGES = 100
+_WINDOW = timedelta(hours=14)
+
+
+class DiscoveryRangeError(ValueError):
+    """The requested years are invalid for the configured current year."""
+
+
+class DiscoveryIdentityError(RuntimeError):
+    """Search is blocked until Immich identity can be verified."""
+
+
+Year = Annotated[int, Field(ge=_MIN_YEAR, le=9999)]
+Month = Annotated[int, Field(ge=1, le=12)]
+
+
+class DiscoveryQuery(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    user_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    person_ids: Annotated[tuple[UUID4, ...], Field(min_length=1, max_length=_MAX_PEOPLE)]
+    month: Month | None = None
+    start_year: Year | None = None
+    end_year: Year | None = None
+    exclude_current_year: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveredPerson:
+    id: UUID
+    name: str = field(repr=False)
+    is_hidden: bool
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class DiscoveryItem:
+    id: UUID
+    owner_id: UUID
+    local_date_time: datetime
+    year: int
+    people: tuple[DiscoveredPerson, ...]
+    checksum: str
+    duplicate_id: UUID | None
+    is_edited: bool
+    width: int | None
+    height: int | None
+    thumbhash: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DiscoveryResult:
+    items: tuple[DiscoveryItem, ...] = field(default=(), repr=False)
+    duplicates: int = 0
+    unexpected: int = 0
+    unusable_capture_date: int = 0
+    outside_month: int = 0
+    excluded: int = 0
+    truncated: bool = False
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _years(query: DiscoveryQuery, current: int) -> range:
+    start = query.start_year or _MIN_YEAR
+    end = query.end_year or current
+    if start > end or end > current:
+        raise DiscoveryRangeError(
+            "Choose an ordered year range ending no later than the current year."
+        )
+    if query.exclude_current_year and end == current:
+        end -= 1
+    if end - start + 1 > _MAX_YEARS:
+        if query.start_year is not None:
+            raise DiscoveryRangeError(f"Choose at most {_MAX_YEARS} search years.")
+        start = end - _MAX_YEARS + 1
+    return range(end, start - 1, -1)
+
+
+def _branch(year: int, month: int) -> SearchFilterBranch:
+    start = datetime(year, month, 1, tzinfo=UTC)
+    end = datetime(year + (month == 12), month % 12 + 1, 1, tzinfo=UTC)
+    return SearchFilterBranch(takenAt=TakenAt(gte=start - _WINDOW, lt=end + _WINDOW))
+
+
+def _saved_identity(engine: Engine) -> UUID | None:
+    with engine.connect() as db:
+        value: UUID | None = db.scalar(select(instance.c.immich_user_id).where(instance.c.id == 1))
+        return value
+
+
+def _excluded(engine: Engine, user_id: int, ids: tuple[UUID, ...]) -> set[UUID]:
+    with engine.connect() as db:
+        return {
+            asset_id
+            for batch in batched(ids, 250, strict=False)
+            for asset_id in db.scalars(
+                select(exclusions.c.asset_id).where(
+                    exclusions.c.user_id == user_id, exclusions.c.asset_id.in_(batch)
+                )
+            )
+        }
+
+
+def _item(asset: Asset) -> DiscoveryItem:
+    return DiscoveryItem(
+        id=asset.id,
+        owner_id=asset.owner_id,
+        local_date_time=asset.local_date_time,
+        year=asset.local_date_time.year,
+        people=tuple(DiscoveredPerson(p.id, p.name, p.is_hidden) for p in (asset.people or ())),
+        checksum=asset.checksum,
+        duplicate_id=asset.duplicate_id,
+        is_edited=asset.is_edited,
+        width=asset.width,
+        height=asset.height,
+        thumbhash=asset.thumbhash,
+    )
+
+
+def _wall_time(value: datetime) -> datetime:
+    return value.replace(tzinfo=None)
+
+
+async def discover_month(
+    query: DiscoveryQuery,
+    settings: Settings,
+    client: ImmichClient,
+    engine: Engine,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
+) -> DiscoveryResult:
+    """Return bounded newest-first results. The caller supplies the authenticated user ID."""
+    now = clock()
+    if now.utcoffset() is None:
+        raise ValueError("Discovery clock must supply an aware datetime.")
+    local_now = now.astimezone(settings.tzinfo)
+    month = query.month or local_now.month
+    years = _years(query, local_now.year)
+    if not years:
+        return DiscoveryResult()
+
+    saved = await asyncio.to_thread(_saved_identity, engine)
+    if saved is None:
+        raise DiscoveryIdentityError("Run the Immich connection check first.")
+    if (await client.current_user()).id != saved:
+        raise DiscoveryIdentityError("The connected Immich account changed. Search is blocked.")
+
+    search_filter = SearchFilter(
+        personIds=PersonIds(any=tuple(dict.fromkeys(query.person_ids))),
+        **{"or": tuple(_branch(year, month) for year in years)},
+    )
+    latest = _wall_time(now.astimezone(UTC) + _WINDOW)
+    kept: list[DiscoveryItem] = []
+    seen: set[UUID] = set()
+    duplicates = unexpected = unusable = outside = excluded = scanned = pages = 0
+    truncated = False
+    async for page in client.iter_search_pages(search_filter, newest_first=True):
+        pages += 1
+        remaining = _MAX_SCANNED - scanned
+        candidates: list[Asset] = []
+        for asset in page.items[:remaining]:
+            scanned += 1
+            if asset.id in seen:
+                duplicates += 1
+                continue
+            seen.add(asset.id)
+            if asset.type != "IMAGE" or asset.visibility != "timeline" or asset.is_trashed:
+                unexpected += 1
+                continue
+            date = asset.local_date_time
+            if date.year < _MIN_YEAR or _wall_time(date) > latest:
+                unusable += 1
+                continue
+            if date.month != month or date.year not in years:
+                outside += 1
+                continue
+            candidates.append(asset)
+
+        if candidates:
+            blocked = await asyncio.to_thread(
+                _excluded, engine, query.user_id, tuple(asset.id for asset in candidates)
+            )
+            for asset in candidates:
+                if asset.id in blocked:
+                    excluded += 1
+                elif len(kept) < _MAX_KEPT:
+                    kept.append(_item(asset))
+                else:
+                    truncated = True
+
+        more = page.next_cursor is not None
+        truncated = truncated or len(page.items) > remaining
+        if more and (len(kept) >= _MAX_KEPT or scanned >= _MAX_SCANNED or pages >= _MAX_PAGES):
+            truncated = True
+        if truncated:
+            break
+
+    kept.sort(key=lambda item: _wall_time(item.local_date_time), reverse=True)
+    return DiscoveryResult(
+        tuple(kept), duplicates, unexpected, unusable, outside, excluded, truncated
+    )
