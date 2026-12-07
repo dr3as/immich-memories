@@ -25,3 +25,5 @@ project uses [Semantic Versioning](https://semver.org/).
   access to application routes.
 - Administrator user management, default-password warnings and a local
   administrator recovery command.
+- Bounded historical month discovery with an Immich identity check, multiple
+  selected people and per-user permanent exclusions.

@@ -49,8 +49,10 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Context:** Immich `takenAt` filter compares `fileCreatedAt` (UTC). "December" is a
   local-time concept.
 - **Decision:** Query UTC windows widened by ±14 h per year, then filter by the month
-  of `localDateTime` in the application. Assets without `localDateTime` are skipped and
-  counted.
+  and year of `localDateTime` in the application. Immich 3.2.0–3.4.x requires a
+  non-null `localDateTime`. The client rejects missing or null dates as a schema
+  error. Discovery skips and counts capture wall times before 1900 or after
+  current UTC time plus 14 hours.
 - **Trade-offs:** Slight over-fetch at month edges.
 - **Reconsider if:** Immich adds a server-side filter on local date parts.
 
@@ -255,3 +257,20 @@ the match. The banner clears on password change, rename, deletion or demotion
 once no other match remains. A database read while a startup match exists is
 the trade-off for prompt visibility of changes by the recovery process. Direct
 database edits that introduce default credentials require a restart to detect.
+
+## ADR-0017 – Bound historical discovery queries
+
+- **Status:** Proposed
+- **Decision:** Default to all eligible years from 1900, excluding the
+  configured timezone's current year. Cap the range at 200 year branches.
+  If a range without an explicit lower bound reaches the cap, keep the most
+  recent eligible years. Reject explicit ranges that exceed the cap. Accept
+  up to 25 selected people per query.
+- **Rationale:** 1900 covers historical collections while matching the minimum
+  plausible capture year. Explicit limits bound request size and backend work.
+- **Trade-offs:** Discovery returns newest-first with internal limits of 2,000
+  kept items, 25,000 inspected rows and 100 pages, including pages that produce
+  no usable items. A truncated result can contain fewer than 2,000 items.
+  Issue #10 owns the configurable result limit and the user-facing message.
+- **Reconsider if:** Immich supports querying local date parts directly or
+  live testing shows a smaller practical limit for filter branches.

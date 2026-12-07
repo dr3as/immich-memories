@@ -31,7 +31,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Web UI | `app/templates/`, `app/static/`, `app/api/` | Server-rendered pages and HTMX fragments; all assets self-hosted |
 | Auth | `app/core/auth.py` | Local user accounts (admin/user roles), sessions, CSRF, login rate limiting (ADR-0006) |
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
-| Discovery | `app/services/search.py` | Build month/year/person queries, paginate, local-month filtering, dedup by ID |
+| Discovery | `app/services/discovery.py` | Verify Immich identity, build widened month windows, filter bounded cursor results and apply per-user exclusions |
 | Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
 | Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
