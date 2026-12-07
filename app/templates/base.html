@@ -8,6 +8,9 @@
 </head>
 <body>
 <main>
+  {% if default_admin_warning %}
+  <p role="status">An administrator still uses the default password. Change it using local access before enabling remote access.</p>
+  {% endif %}
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% block content %}{% endblock %}
 </main>

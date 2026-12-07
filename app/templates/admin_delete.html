@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delete user · Immich Memories{% endblock %}
+{% block content %}
+<h1>Delete {{ username }}?</h1>
+<p>This removes the account, its sessions, settings, exclusions and export profiles.</p>
+<form method="post" action="/admin/users/{{ user_id }}/delete">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <button type="submit">Delete user</button>
+</form>
+<p><a href="/admin">Cancel</a></p>
+{% endblock %}

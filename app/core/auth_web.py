@@ -85,7 +85,7 @@ def _same_origin(request: Request) -> bool:
     return expected is not None and _origin(sources[0]) == expected
 
 
-async def _form(request: Request) -> FormData:
+async def read_form(request: Request) -> FormData:
     length = request.headers.get("content-length", "")
     if not length.isascii() or not length.isdecimal() or len(length) > 5 or int(length) > 65536:
         raise CSRFRejectedError
@@ -98,7 +98,7 @@ async def _form(request: Request) -> FormData:
         raise CSRFRejectedError from None
 
 
-def _text(form: FormData, name: str) -> str:
+def form_text(form: FormData, name: str) -> str:
     values = form.getlist(name)
     if len(values) == 1 and isinstance(values[0], str):
         return values[0]
@@ -184,7 +184,7 @@ class AuthWeb:
         sources = request.headers.getlist("x-csrf-token")
         if len(sources) > 1:
             raise CSRFRejectedError
-        presented = sources[0] if sources else _text(await _form(request), "csrf_token")
+        presented = sources[0] if sources else form_text(await read_form(request), "csrf_token")
         if len(presented) > 128 or not presented.isascii() or not expected.isascii():
             raise CSRFRejectedError
         if not hmac.compare_digest(expected, presented) or (
@@ -192,32 +192,39 @@ class AuthWeb:
         ):
             raise CSRFRejectedError
 
-    def _login_page(self, request: Request, error: str = "", status: int = 200) -> Response:
+    async def _login_page(self, request: Request, error: str = "", status: int = 200) -> Response:
         payload = f"{token_urlsafe(32)}.{int(time()) + _LOGIN_TTL}"
         csrf = payload + "." + self._login_signature(payload)
         response = self._templates.TemplateResponse(
-            request, "login.html", {"csrf_token": csrf, "error": error}, status_code=status
+            request,
+            "login.html",
+            {
+                "csrf_token": csrf,
+                "error": error,
+                "default_admin_warning": await self.auth.default_admin_warning(),
+            },
+            status_code=status,
         )
         _cookie(response, request, "login", csrf, max_age=_LOGIN_TTL)
         return response
 
-    def login_page(self, request: Request) -> Response:
-        return self._login_page(request)
+    async def login_page(self, request: Request) -> Response:
+        return await self._login_page(request)
 
     async def login(self, request: Request) -> Response:
-        form = await _form(request)
-        key = username_key(_text(form, "username")) or ""
-        password = _text(form, "password")
+        form = await read_form(request)
+        key = username_key(form_text(form, "username")) or ""
+        password = form_text(form, "password")
         client = request.client.host if request.client else ""
         if not self.auth.throttle.allow(client, key):
-            return self._login_page(request, "Too many attempts. Try again shortly.", 429)
+            return await self._login_page(request, "Too many attempts. Try again shortly.", 429)
         result = None
         if 0 < len(password) <= PASSWORD_MAX:
             result = await self.auth.login(
                 key, password, request.cookies.get(_cookie_name(request, "session"))
             )
         if result is None:
-            return self._login_page(request, "Invalid username or password.", 401)
+            return await self._login_page(request, "Invalid username or password.", 401)
         token, restricted = result
         response = RedirectResponse("/account/password" if restricted else "/", status_code=303)
         _cookie(response, request, "session", token)
@@ -225,65 +232,80 @@ class AuthWeb:
         return response
 
     @staticmethod
-    def _session(request: Request) -> Session:
+    def session(request: Request) -> Session:
         session: Session = request.state.auth_session
         return session
 
-    def home(self, request: Request) -> Response:
-        session = self._session(request)
+    async def account_page(
+        self, request: Request, template: str, values: dict[str, object], *, status: int = 200
+    ) -> Response:
+        session = self.session(request)
+        is_admin = session.account.role == "admin"
         return self._templates.TemplateResponse(
             request,
-            "home.html",
-            {"username": session.account.username, "csrf_token": session.csrf_token},
-        )
-
-    def _password_page(self, request: Request, error: str = "", status: int = 200) -> Response:
-        session = self._session(request)
-        return self._templates.TemplateResponse(
-            request,
-            "password.html",
+            template,
             {
-                "username": session.account.username,
+                **values,
                 "csrf_token": session.csrf_token,
-                "restricted": session.restricted,
-                "error": error,
+                "is_admin": is_admin,
+                "default_admin_warning": is_admin and await self.auth.default_admin_warning(),
             },
             status_code=status,
         )
 
-    def password_page(self, request: Request) -> Response:
-        return self._password_page(request)
+    async def home(self, request: Request) -> Response:
+        return await self.account_page(
+            request, "home.html", {"username": self.session(request).account.username}
+        )
+
+    async def _password_page(
+        self, request: Request, error: str = "", status: int = 200
+    ) -> Response:
+        session = self.session(request)
+        return await self.account_page(
+            request,
+            "password.html",
+            {
+                "username": session.account.username,
+                "restricted": session.restricted,
+                "error": error,
+            },
+            status=status,
+        )
+
+    async def password_page(self, request: Request) -> Response:
+        return await self._password_page(request)
 
     async def change_account(self, request: Request) -> Response:
-        session = self._session(request)
+        session = self.session(request)
         account = session.account
-        form = await _form(request)
-        username = _text(form, "username")
+        form = await read_form(request)
+        username = form_text(form, "username")
         key = username_key(username)
-        current = _text(form, "current_password")
-        new = _text(form, "new_password")
+        current = form_text(form, "current_password")
+        new = form_text(form, "new_password")
         if key is None:
-            return self._password_page(request, "Enter a valid username.", 400)
+            return await self._password_page(request, "Enter a valid username.", 400)
         if (session.restricted or new) and not password_policy(new, username, current):
-            return self._password_page(
+            return await self._password_page(
                 request,
                 "Choose a different password of 12 to 1024 characters. "
                 "Avoid the default password and your username.",
                 400,
             )
         if new and normalize_username(new) == normalize_username(account.username):
-            return self._password_page(
+            return await self._password_page(
                 request, "Choose a password different from your username.", 400
             )
         client = request.client.host if request.client else ""
         if not self.auth.throttle.allow(client, normalize_username(account.username)):
-            return self._password_page(request, "Too many attempts. Try again shortly.", 429)
+            return await self._password_page(request, "Too many attempts. Try again shortly.", 429)
         if not 0 < len(current) <= PASSWORD_MAX or not await self.auth.verify(
             account.password_hash, current
         ):
-            return self._password_page(request, "The current password is incorrect.", 403)
+            return await self._password_page(request, "The current password is incorrect.", 403)
         if not new and normalize_username(current) == key:
-            return self._password_page(
+            return await self._password_page(
                 request, "Choose a username different from your password.", 400
             )
         password_hash = await self.auth.hash(new) if new else None
@@ -291,7 +313,7 @@ class AuthWeb:
             self.auth.update_account, session, username, key, password_hash
         )
         if token is None:
-            return self._password_page(
+            return await self._password_page(
                 request, "Could not save the account. Check the username and sign in again.", 409
             )
         response = RedirectResponse("/", status_code=303)
@@ -299,7 +321,11 @@ class AuthWeb:
         return response
 
     async def logout(self, request: Request) -> Response:
-        await asyncio.to_thread(self.auth.logout, self._session(request))
+        await asyncio.to_thread(self.auth.logout, self.session(request))
+        return self.signed_out(request)
+
+    @staticmethod
+    def signed_out(request: Request) -> Response:
         response = RedirectResponse("/login", status_code=303)
         _cookie(response, request, "session", "", max_age=0)
         return response

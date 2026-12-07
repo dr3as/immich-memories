@@ -103,6 +103,10 @@ class LoginThrottle:
         return True
 
 
+def hash_password(password: str) -> str:
+    return _hasher.hash(password)
+
+
 def _verify(password_hash: str, password: str) -> bool:
     try:
         return _hasher.verify(password_hash, password)
@@ -124,6 +128,7 @@ class Auth:
         self._hash_slots = asyncio.Semaphore(2)
         self._hash_tasks: set[asyncio.Task[object]] = set()
         self.throttle = LoginThrottle()
+        self._default_admins: dict[int, tuple[str, str]] = {}
 
     def bootstrap(self) -> None:
         _dummy_hash()
@@ -142,15 +147,53 @@ class Auth:
                     .returning(users.c.id)
                 ).scalar_one()
                 db.execute(settings.insert().values(user_id=user_id))
-            bootstrap_hash = db.scalar(
-                sa.select(users.c.password_hash).where(
-                    users.c.username_key == _BOOTSTRAP_ACCOUNT,
-                    users.c.role == "admin",
-                    users.c.must_change_password.is_(True),
+            admins = db.execute(
+                sa.select(users.c.id, users.c.username, users.c.password_hash).where(
+                    users.c.role == "admin"
+                )
+            ).all()
+        self._default_admins = {
+            row.id: (row.username, row.password_hash)
+            for row in admins
+            if _verify(row.password_hash, _BOOTSTRAP_ACCOUNT)
+        }
+        if self._default_admins:
+            _logger.warning("Default administrator password must be changed using local access")
+
+    async def default_admin_warning(self) -> bool:
+        if not self._default_admins:
+            return False
+        return await asyncio.to_thread(self._has_default_admin)
+
+    def _has_default_admin(self) -> bool:
+        # Compare startup fingerprints so that database changes from another process
+        # (including the recovery CLI) are visible without running Argon2 per request.
+        with self.engine.connect() as db:
+            rows = db.execute(
+                sa.select(users.c.id, users.c.username, users.c.password_hash).where(
+                    users.c.role == "admin", users.c.id.in_(self._default_admins)
                 )
             )
-        if bootstrap_hash is not None and _verify(bootstrap_hash, _BOOTSTRAP_ACCOUNT):
-            _logger.warning("Default administrator password must be changed using local access")
+            return any(
+                self._default_admins[row.id] == (row.username, row.password_hash) for row in rows
+            )
+
+    def is_admin(self, db: Connection, session: Session) -> bool:
+        return (
+            db.scalar(
+                sa.select(sessions.c.id)
+                .select_from(sessions.join(users, sessions.c.user_id == users.c.id))
+                .where(
+                    sessions.c.id == session.id,
+                    sessions.c.user_id == session.account.id,
+                    ~self._expired(datetime.now(UTC)),
+                    sessions.c.password_change_only.is_(False),
+                    users.c.must_change_password.is_(False),
+                    users.c.role == "admin",
+                )
+            )
+            is not None
+        )
 
     async def verify(self, password_hash: str, password: str) -> bool:
         return await self._hash_work(_verify, password_hash, password)
@@ -281,7 +324,13 @@ class Auth:
                 )
             if old_token is not None and valid_token(old_token):
                 db.execute(sessions.delete().where(sessions.c.id == _digest(old_token)))
-            return self._new_session(db, account), account.must_change_password
+            token = self._new_session(db, account)
+            if rehash is not None and self._default_admins.get(account.id) == (
+                account.username,
+                candidate,
+            ):
+                self._default_admins[account.id] = (account.username, rehash)
+        return token, account.must_change_password
 
     def logout(self, session: Session) -> None:
         with self.engine.begin() as db:
