@@ -33,11 +33,11 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | Discovery | `app/services/search.py` | Build month/year/person queries, paginate, local-month filtering, dedup by ID |
 | Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
-| Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by (instance id, asset id) |
+| Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
 | Image processing | `app/services/image_processor.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
 | Export | `app/services/export.py` | Job manager, per-job directory, ZIP writer, progress, cancel, retention |
-| Persistence | `app/database/` | SQLite access and migrations |
+| Persistence | `app/database/` | SQLAlchemy Core, SQLite connection policy and startup migrations (**implemented**) |
 
 Modules are created when they get real code (no empty placeholders).
 
@@ -53,20 +53,27 @@ Modules are created when they get real code (no empty placeholders).
 - **No persistent photo cache.** Thumbnails are streamed through. Only perceptual
   hashes and checksums are cached, keyed by asset ID + checksum.
 - **Data layout on `/data`:**
-  `immich-memories.db` (SQLite, WAL mode), `exports/<job-uuid>.zip`,
+  `immich-memories.db` (SQLite, WAL mode), `backups/` (pre-upgrade copies),
+  `exports/<job-uuid>.zip`,
   `tmp/<job-uuid>/` (deleted on completion, failure, cancellation and at startup).
 
-## Data model (initial sketch)
+## Data model
 
 | Table | Key columns |
 |---|---|
-| `instance` | `id`, `immich_url`, `immich_user_id` (identity used for exclusions) |
-| `settings` | `key`, `value` (non-secret preferences only, including metadata preservation categories, ADR-0011) |
-| `exclusion` | `instance_id`, `asset_id`, `created_at`, optional `note` |
-| `export_profile` | name, width, height, quality, resize mode, background, max photos, random order, edited/original (ADR-0010) |
-| `export_job` | `id` (UUID), owner user, status, created/finished, counts, size, expiry, error summary, **snapshot** of profile and metadata settings used (so later settings changes do not affect a running or finished export) |
-| `asset_hash` | `instance_id`, `asset_id`, `checksum`, `phash` |
-| `user` | username, password hash (Argon2id), role (admin/user), `must_change_password` flag |
+| `instance` | Shared singleton with server user UUID and last seen version |
+| `settings` | One row per user with typed metadata flags (capture date/time, camera, GPS) and the edited-source default |
+| `exclusions` | User ID and asset UUID, UTC creation time and optional reason |
+| `export_profiles` | User ID, name unique within that user, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
+| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, snapshot of export choices and output basename |
+| `asset_hashes` | Shared cache of asset UUID, Immich checksum, perceptual hash and UTC computation time |
+| `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |
+
+Settings, exclusions, profiles and jobs are scoped to their owner (ADR-0006).
+The settings, exclusions and profiles are deleted with that user. Export jobs
+block user deletion until job files and rows have been removed. Authentication,
+sessions and owner-scoped queries follow in #6. Settings outside the initial
+typed columns are added with the features that use them. The instance row and export snapshots hold no connection secrets.
 
 ## Technology choices vs. specification
 
@@ -78,5 +85,5 @@ additions:
 | Package/lock management | **uv** + `uv.lock` | Fast, reproducible, hash-pinned lock file; Dependabot supports it |
 | SAST | **Bandit** | Python-native, no external service; Ruff's `S` rules as first line |
 | Dependency audit | **pip-audit** | Checks the installed (locked) dependencies against known advisories in CI |
-| Migrations | Alembic (proposed) | To be confirmed in issue #7; a minimal hand-written migration runner is the fallback if Alembic + SQLAlchemy is judged too heavy (ADR-0007, open) |
+| Migrations | Alembic + SQLAlchemy 2.x (ADR-0007, accepted) | Versioned batch migrations, schema comparison and a synchronous Core engine using stdlib sqlite3 |
 | Python | 3.13 | Current stable with Debian trixie base image |

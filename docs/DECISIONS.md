@@ -77,13 +77,12 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   - On first start a default account **`admin` / `admin`** exists. Its username and
     password can be changed.
   - Additional user accounts can be created (and removed) from the UI.
+  - **Accepted (owner, 2026-12-06):** exclusions, export profiles, settings and
+    export jobs are per user. Immich identity and the perceptual-hash cache are shared.
 - **Assumptions (change if wrong):**
   - Two roles: *admin* (manages users and application settings) and *user* (search,
     review, export). The default account is an admin; the last admin cannot be
     deleted or demoted.
-  - All users share the same Immich connection, settings, exclusions and export
-    profiles. Independent per-user profiles remain "Future functionality".
-  - Users only see and download their own export jobs.
 - **Security implications:** A well-known default password is a takeover risk if the
   UI is reachable before it is changed. Mitigations: localhost-only binding in the
   example deployment; a persistent warning banner while the default password is in
@@ -103,11 +102,18 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 
 ## ADR-0007 – Database migrations
 
-- **Status:** Open (issue #7)
-- **Options:** Alembic + SQLAlchemy Core; a tiny ordered-SQL-file runner using
-  `sqlite3` and `PRAGMA user_version`.
-- **Leaning:** the tiny runner — standard library only, the schema is small. To be
-  decided in issue #7.
+- **Status:** Accepted (owner, 2026-12-06)
+- **Decision:** Use Alembic and SQLAlchemy 2.x with a synchronous SQLite engine
+  backed by Python's standard-library `sqlite3` driver. Run forward-only
+  migrations programmatically at startup with SQLite batch mode.
+- **Rationale:** Alembic provides versioned upgrades and automatic schema
+  comparison. SQLAlchemy supplies bind parameters, typed columns, and shared
+  metadata for migration generation.
+- **Trade-offs:** Two direct runtime dependencies and explicit migration
+  maintenance. SQLite still serializes writers, and a non-empty upgrade needs
+  enough disk space for a backup.
+- **Reconsider if:** Concurrent writes or multi-instance deployment exceed
+  SQLite's locking model, or migration tooling stops meeting the project's needs.
 
 ## ADR-0009 – Include partner-shared photos
 
@@ -143,7 +149,7 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Snapshot:** an export job stores a copy of the metadata choices (and profile)
   that were active when it started; changing Settings later does not affect it.
 - **Note:** Replaces the per-profile "metadata preservation preference" in
-  PROJECT_PLAN §5 with a global setting (§5 updated accordingly). Independent of the
+  PROJECT_PLAN §5 with a per-user setting. Independent of the
   edited/original choice (ADR-0010).
 
 ## ADR-0008 – Tooling: uv, Ruff, Mypy (strict), Bandit, pip-audit
@@ -169,3 +175,21 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   how many finished buffers they retain.
 - **Reconsider if:** Export workloads need larger downloads or direct streaming to
   a scoped temporary file.
+
+## ADR-0013 – Use Core tables for local persistence
+
+- **Status:** Proposed
+- **Decision:** Declare tables in SQLAlchemy Core metadata and use normal SQL
+  transactions. Store one typed settings row per user with database defaults.
+  Issue #6 creates that row in the same transaction as the user. Readers must
+  use the stored row and report a missing row instead of substituting defaults.
+  Record export choices in an export job's JSON snapshot.
+- **Rationale:** Core keeps SQL and transaction boundaries explicit and avoids
+  ORM identity state. Typed settings let SQLite enforce defaults and constraints.
+  Job snapshots preserve the settings the job used after preferences change.
+- **Trade-offs:** Adding a setting requires a migration. The app must update
+  `username_key` alongside the display username and normalize lookup inputs
+  with the same NFKC and case-folding function. SQLite enforces plain uniqueness
+  on stored keys, so standard SQLite tools can work without application hooks.
+- **Reconsider if:** The app needs independently extensible settings or object
+  relationships become hard to maintain with Core.

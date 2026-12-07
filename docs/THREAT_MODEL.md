@@ -47,7 +47,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | CSRF | Synchronizer token on all state-changing requests (HTMX sends header), `SameSite=Strict`, Origin check |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
 | Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning while unchanged; login rate limiting |
-| Privilege escalation between users | Role check on user management and settings routes; users can only access their own export jobs; last admin cannot be removed |
+| Privilege escalation between users | Role checks on user management and owner-scoped queries in #6. Users can only read or change their own settings, exclusions, export profiles and jobs. The last admin cannot be removed. |
 
 ### 4.2 API credentials
 
@@ -98,6 +98,14 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Stale private data | Retention expiry, cleanup on cancel/failure, startup sweep of `tmp/` |
 | Interference between jobs | One directory per job UUID; atomic rename of finished ZIP |
 | Other local users reading files | Files created with `0600`, directories `0700`, container runs as dedicated UID |
+
+The SQLite database, its journals and pre-upgrade backups have mode `0600`.
+Backups are kept under a `0700` directory and may contain the same private state
+as the database, including local password hashes once #6 ships. Protect the
+host volume and off-volume backups. File modes do not encrypt storage or
+protect it from a privileged host account. API keys and other connection
+secrets stay in environment variables or secret files. Construct export
+snapshots from explicitly selected export preferences and profile fields.
 
 ### 4.7 Supply chain (boundary 5)
 

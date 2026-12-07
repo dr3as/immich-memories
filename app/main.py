@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request, Response
 
 from app import __version__
 from app.config import Settings, load_settings
+from app.database import initialize_database
 
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
@@ -34,6 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """
     if settings is None:
         settings = load_settings()
+    initialize_database(settings.data_dir)
 
     app = FastAPI(
         title="Immich Memories",

@@ -178,7 +178,7 @@ Image processing must support:
 - Conversion to sRGB.
 - Baseline JPEG encoding.
 - Metadata removal by default.
-- Optional metadata preservation per category (capture date/time, camera, GPS), chosen globally in Settings (ADR-0011).
+- Optional metadata preservation per category (capture date/time, camera, GPS), chosen per user in Settings (ADR-0011).
 - Safe handling of transparency.
 - Configurable maximum image dimensions.
 - Configurable resource limits.
@@ -211,7 +211,7 @@ Each profile should contain:
 - Randomized file ordering preference.
 - Edited or original version, default edited (ADR-0010).
 
-Metadata preservation is a global setting, not part of the profile (ADR-0011).
+Metadata preservation applies across each user’s export profiles (ADR-0011).
 
 Provide sensible example profiles for common resolutions:
 

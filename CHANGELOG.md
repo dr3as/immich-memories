@@ -17,3 +17,5 @@ project uses [Semantic Versioning](https://semver.org/).
   pip-audit, Bandit, Trivy, SBOM); Dependabot.
 - Read-only async Immich client with version checks, cursor and people pagination,
   bounded retries, and a configurable size limit for streamed media.
+- Private SQLite persistence with the initial application schema, automatic
+  startup migrations, and retained backups before non-empty upgrades.
