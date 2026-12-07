@@ -8,10 +8,12 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from threading import Barrier
 from time import perf_counter
 from uuid import UUID, uuid4
+from zipfile import ZIP_STORED, ZipFile
 
 import anyio.to_thread
 import httpx
@@ -41,6 +43,7 @@ from app.database.schema import (
 )
 from app.main import create_app
 from app.services.connection import ConnectionReport
+from app.services.exports import ExportManager
 from app.services.identity import require_immich_identity
 from app.services.immich import _CONCURRENCY, ImmichClient, ImmichError, ImmichUnavailableError
 from app.services.review import clean_expired_reviews
@@ -235,6 +238,9 @@ _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _PEOPLE = {("GET", "/people"), ("POST", "/people"), ("GET", "/people/{person_id}/thumbnail")}
 _REVIEW = {
+    ("POST", "/exports"),
+    ("GET", "/exports/{job_id}"),
+    ("GET", "/exports/{job_id}/download"),
     ("GET", "/profiles"),
     ("POST", "/profiles"),
     ("POST", "/profiles/{profile_id}"),
@@ -301,7 +307,8 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
             method,
             path.replace("{person_id}", str(UUID(int=1)))
             .replace("{asset_id}", str(UUID(int=1)))
-            .replace("{profile_id}", "1"),
+            .replace("{profile_id}", "1")
+            .replace("{job_id}", str(UUID(int=1))),
         )
         for method, path in _PRIVATE
     }
@@ -728,13 +735,17 @@ def test_admin_browser_flows(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
                 admin, confirm, path + "/delete", confirmed="no"
             )
             assert without_confirmation.status_code == 400
-            blocked = await _admin_post(admin, confirm, path + "/delete", confirmed="yes")
-            assert blocked.status_code == 409 and "owns export jobs" in blocked.text
-            assert (await second.get("/")).status_code == 200
-            with engine.begin() as db:
-                db.execute(export_jobs.delete().where(export_jobs.c.id == job_id))
+            export_path = tmp_path / "exports" / f"{job_id}.zip"
+            export_path.write_bytes(b"synthetic archive")
+            (tmp_path / "exports" / f"{job_id}.part").write_bytes(b"synthetic partial")
             deleted = await _admin_post(admin, confirm, path + "/delete", confirmed="yes")
             assert deleted.status_code == 303
+            assert not export_path.exists()
+            assert not (tmp_path / "exports" / f"{job_id}.part").exists()
+            with engine.connect() as db:
+                assert (
+                    db.scalar(sa.select(export_jobs.c.id).where(export_jobs.c.id == job_id)) is None
+                )
             assert (await second.get("/")).status_code == 401
             with engine.connect() as db:
                 for table in (settings, exclusions, export_profiles, sessions):
@@ -1402,6 +1413,7 @@ class _GalleryServer:
         self.search_status = 200
         self.mime = "image/png"
         self.media = _PNG
+        self.original = _PNG
         self.calls: list[str] = []
         self.sizes: list[str] = []
         self.searches: list[dict[str, object]] = []
@@ -1422,6 +1434,9 @@ class _GalleryServer:
                 200, json={"assets": {"items": self.assets, "nextCursor": None, "nextPage": None}}
             )
         if path.startswith("/api/assets/"):
+            if path.endswith("/original"):
+                assert request.url.params["edited"] == "true"
+                return httpx.Response(200, content=self.original)
             assert path.endswith("/thumbnail")
             UUID(path.split("/")[3])
             self.sizes.append(request.url.params["size"])
@@ -1882,3 +1897,109 @@ def test_export_profiles_and_metadata_are_per_user(
             )
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("byte_limit", [2 * 1024**3, 100])
+def test_export_zip_progress_and_owner_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, byte_limit: int
+) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    app, server = _gallery_app(tmp_path, monkeypatch, max_export_bytes=byte_limit)
+    source = BytesIO()
+    Image.new("RGB", (96, 72), "red").save(source, "PNG")
+    server.original = source.getvalue()
+    server.assets = server.assets[:2]
+    engine = create_database_engine(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as owner, _client(app) as other:
+            await _login(owner)
+            await _change(owner, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            assert (await _search_gallery(owner)).status_code == 303
+            gallery = await owner.get("/review")
+            queued = await owner.post(
+                "/exports",
+                headers=_browser(gallery),
+                data={
+                    "csrf_token": _csrf(gallery),
+                    "run_id": _ids(gallery, "run_id")[0],
+                    "profile_id": "default",
+                },
+            )
+            assert queued.status_code == 303
+            url = queued.headers["location"]
+            _gallery_html(await other.get(url), 404)
+            _gallery_html(await other.get(url + "/download"), 404)
+            async with asyncio.timeout(10):
+                while True:
+                    job = await owner.get(url)
+                    if 'http-equiv="refresh"' not in job.text:
+                        break
+                    await asyncio.sleep(0.01)
+            assert "1920" in (await owner.get("/profiles")).text
+            if byte_limit == 100:
+                assert "exceeds the configured ZIP byte limit" in job.text
+                _gallery_html(await owner.get(url + "/download"), 404)
+                assert not list((tmp_path / "exports").iterdir())
+                return
+            assert "2 of 2 processed" in job.text and "0 photos failed" in job.text
+            download = await owner.get(url + "/download")
+            assert download.status_code == 200
+            assert (
+                download.headers["content-disposition"]
+                == 'attachment; filename="immich-memories.zip"'
+            )
+            assert download.headers["cache-control"] == "private, no-store"
+            with ZipFile(BytesIO(download.content)) as archive:
+                assert archive.namelist() == ["0001.jpg", "0002.jpg"]
+                for entry in archive.infolist():
+                    assert entry.compress_type == ZIP_STORED
+                    with Image.open(BytesIO(archive.read(entry))) as photo:
+                        assert photo.size == (1920, 1080)
+            with engine.begin() as db:
+                job_id = UUID(url.rsplit("/", 1)[-1])
+                db.execute(
+                    export_jobs.update()
+                    .where(export_jobs.c.id == job_id)
+                    .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+                )
+            assert (await owner.get(url + "/download")).status_code == 404
+            ExportManager(load_settings(data_dir=tmp_path), engine).cleanup()
+            assert not list((tmp_path / "exports").iterdir())
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
+def test_export_restart_cleans_partial_and_marks_interrupted_job(
+    tmp_path: Path,
+) -> None:
+    _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    manager = ExportManager(load_settings(data_dir=tmp_path), engine)
+    job_id = uuid4()
+    partial = manager.directory / f"{job_id}.part"
+    partial.write_bytes(b"synthetic partial")
+    try:
+        with engine.begin() as db:
+            db.execute(
+                export_jobs.insert().values(
+                    id=job_id,
+                    created_by=1,
+                    status="running",
+                    settings_snapshot={},
+                    expires_at=datetime.now(UTC) + timedelta(hours=2),
+                )
+            )
+        manager.startup()
+        recovered = manager.info(1, job_id)
+        assert recovered is not None and recovered.status == "failed"
+        assert recovered.failure and "restarted" in recovered.failure
+        assert not partial.exists()
+    finally:
+        engine.dispose()

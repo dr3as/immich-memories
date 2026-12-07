@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 
 import sqlalchemy as sa
 from sqlalchemy.dialects.sqlite import insert
@@ -10,6 +11,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.core.auth import Auth, Session
 from app.database.schema import export_jobs, sessions, settings, users
+from app.services.exports import remove_user_exports
 
 
 class Result(StrEnum):
@@ -63,8 +65,9 @@ def _would_remove_last_admin(db: Connection, role: str) -> bool:
 
 
 class UserManagement:
-    def __init__(self, auth: Auth) -> None:
+    def __init__(self, auth: Auth, export_directory: Path | None = None) -> None:
         self.auth = auth
+        self.export_directory = export_directory
         self.engine = auth.engine
 
     def authorized(self, actor: Session) -> bool:
@@ -158,7 +161,12 @@ class UserManagement:
                 return Result.MISSING
             if _would_remove_last_admin(db, role):
                 return Result.LAST_ADMIN
-            if (
+            if self.export_directory is not None:
+                try:
+                    remove_user_exports(db, self.export_directory, user_id)
+                except OSError:
+                    return Result.EXPORTS
+            elif (
                 db.scalar(
                     sa.select(export_jobs.c.id).where(export_jobs.c.created_by == user_id).limit(1)
                 )

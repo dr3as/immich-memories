@@ -1,0 +1,369 @@
+"""Create owner-scoped export jobs and manage their private archive files."""
+
+import asyncio
+import logging
+import os
+import stat
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from random import SystemRandom
+from typing import BinaryIO
+from uuid import UUID, uuid4
+from zipfile import ZIP_STORED, ZipFile
+
+from sqlalchemy import select
+from sqlalchemy.engine import Connection, Engine
+
+from app.config import Settings
+from app.database.schema import export_jobs, export_profiles, review_items
+from app.services.identity import ImmichIdentityError, require_immich_identity
+from app.services.imaging import ImageProcessingError, MetadataChoices, process_jpeg
+from app.services.immich import ImmichClient, ImmichError
+from app.services.profiles import DEFAULT_PROFILE, Profile, metadata_choices, owned_profile
+from app.services.review import _active_run
+
+_ACTIVE = ("queued", "running")
+_TTL = timedelta(hours=24)
+_DOWNLOADABLE = ("done", "completed")
+_logger = logging.getLogger(__name__)
+
+
+class ExportRequestError(ValueError):
+    """An export cannot be queued."""
+
+
+class _StoppedError(Exception):
+    """The job was deleted or expired while it was running."""
+
+
+class _ByteLimitError(Exception):
+    """The ZIP would exceed the configured limit."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    id: UUID
+    assets: tuple[UUID, ...]
+    profile: Profile
+    metadata: MetadataChoices
+
+
+@dataclass(frozen=True, slots=True)
+class ExportInfo:
+    id: UUID
+    status: str
+    total: int
+    processed: int
+    failed: int
+    failure: str | None
+
+    @property
+    def active(self) -> bool:
+        return self.status in _ACTIVE
+
+    @property
+    def downloadable(self) -> bool:
+        return self.status in _DOWNLOADABLE
+
+
+def remove_user_exports(db: Connection, directory: Path, user_id: int) -> None:
+    owned = export_jobs.c.created_by == user_id
+    for job_id in db.scalars(select(export_jobs.c.id).where(owned)):
+        _remove_files(directory, job_id)
+    db.execute(export_jobs.delete().where(owned))
+
+
+def _remove_files(directory: Path, job_id: UUID) -> None:
+    for suffix in (".zip", ".part"):
+        (directory / (str(job_id) + suffix)).unlink(missing_ok=True)
+
+
+def _prepare(
+    engine: Engine,
+    user_id: int,
+    run_id: UUID,
+    profile_id: int | None,
+) -> _Plan:
+    now = datetime.now(UTC)
+    with engine.begin() as db:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+        run = _active_run(db, user_id)
+        if run is None or run.id != run_id:
+            raise ExportRequestError("This review run is unavailable.")
+        active = db.scalar(
+            select(export_jobs.c.id)
+            .where(export_jobs.c.created_by == user_id, export_jobs.c.status.in_(_ACTIVE))
+            .limit(1)
+        )
+        if active is not None:
+            raise ExportRequestError("You already have an active export.")
+        if profile_id is None:
+            existing = db.scalar(
+                select(export_profiles.c.id).where(export_profiles.c.user_id == user_id).limit(1)
+            )
+            if existing is not None:
+                raise ExportRequestError("Choose one of your export profiles.")
+            db.execute(
+                export_profiles.insert().values(user_id=user_id, **DEFAULT_PROFILE.model_dump())
+            )
+            profile = DEFAULT_PROFILE
+        else:
+            owned = owned_profile(db, user_id, profile_id)
+            if owned is None:
+                raise ExportRequestError("This export profile is unavailable.")
+            profile = owned
+        assets = list(
+            db.scalars(
+                select(review_items.c.asset_id)
+                .where(review_items.c.run_id == run_id, review_items.c.selected.is_(True))
+                .order_by(review_items.c.local_date_time.desc(), review_items.c.position)
+            )
+        )
+        if not assets:
+            raise ExportRequestError("Select at least one photo before exporting.")
+        if profile.randomize_order:
+            SystemRandom().shuffle(assets)
+        if profile.max_photos is not None:
+            assets = assets[: profile.max_photos]
+        metadata = metadata_choices(db, user_id)
+        job_id = uuid4()
+        db.execute(
+            export_jobs.insert().values(
+                id=job_id,
+                created_by=user_id,
+                total=len(assets),
+                created_at=now,
+                expires_at=now + _TTL,
+                settings_snapshot={"profile": profile.model_dump(), "metadata": asdict(metadata)},
+            )
+        )
+        return _Plan(job_id, tuple(assets), profile, metadata)
+
+
+class ExportManager:
+    def __init__(self, settings: Settings, engine: Engine) -> None:
+        self.directory = settings.data_dir / "exports"
+        self.engine = engine
+        self._limit = settings.max_export_bytes
+        self._pixels = settings.max_image_pixels
+        self._slots = asyncio.Semaphore(1)
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._pending: set[asyncio.Task[UUID]] = set()
+
+    async def start(
+        self, client: ImmichClient, user_id: int, run_id: UUID, profile_id: int | None
+    ) -> UUID:
+        async def enqueue() -> UUID:
+            plan = await asyncio.to_thread(_prepare, self.engine, user_id, run_id, profile_id)
+            task = asyncio.create_task(self._run(client, plan))
+            self._tasks.add(task)
+            task.add_done_callback(self._job_done)
+            return plan.id
+
+        pending = asyncio.create_task(enqueue())
+        self._pending.add(pending)
+        pending.add_done_callback(self._queue_done)
+        return await asyncio.shield(pending)
+
+    def _queue_done(self, task: asyncio.Task[UUID]) -> None:
+        self._pending.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+    def _job_done(self, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            _logger.error("Export task failed (%s)", type(error).__name__)
+
+    def startup(self) -> None:
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        if self.directory.is_symlink() or not self.directory.is_dir():
+            raise OSError("The export directory must be a real directory.")
+        self.directory.chmod(0o700)
+        with self.engine.begin() as db:
+            interrupted = export_jobs.c.status.in_(_ACTIVE)
+            for job_id in db.scalars(select(export_jobs.c.id).where(interrupted)):
+                _remove_files(self.directory, job_id)
+            db.execute(
+                export_jobs.update()
+                .where(interrupted)
+                .values(
+                    status="failed",
+                    failure="The server restarted before this export finished.",
+                    finished_at=datetime.now(UTC),
+                )
+            )
+        for partial in self.directory.glob("*.part"):
+            partial.unlink()
+        self.cleanup()
+
+    def cleanup(self) -> None:
+        with self.engine.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            expired = export_jobs.c.expires_at <= datetime.now(UTC)
+            for job_id in db.scalars(select(export_jobs.c.id).where(expired)):
+                _remove_files(self.directory, job_id)
+            db.execute(export_jobs.delete().where(expired))
+
+    async def shutdown(self) -> None:
+        await asyncio.gather(*self._pending, return_exceptions=True)
+        tasks = tuple(self._tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def info(self, user_id: int, job_id: UUID) -> ExportInfo | None:
+        with self.engine.connect() as db:
+            row = db.execute(
+                select(
+                    export_jobs.c.id,
+                    export_jobs.c.status,
+                    export_jobs.c.total,
+                    export_jobs.c.processed,
+                    export_jobs.c.failed,
+                    export_jobs.c.failure,
+                ).where(
+                    export_jobs.c.id == job_id,
+                    export_jobs.c.created_by == user_id,
+                    export_jobs.c.expires_at > datetime.now(UTC),
+                )
+            ).first()
+        return ExportInfo(*row) if row is not None else None
+
+    def open_download(self, user_id: int, job_id: UUID) -> BinaryIO | None:
+        info = self.info(user_id, job_id)
+        if info is None or not info.downloadable:
+            return None
+        try:
+            fd = os.open(
+                self.directory / (str(job_id) + ".zip"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            )
+        except OSError:
+            return None
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+        return os.fdopen(fd, "rb")
+
+    def _begin(self, job_id: UUID) -> BinaryIO:
+        fd: int | None = None
+        try:
+            with self.engine.begin() as db:
+                db.exec_driver_sql("BEGIN IMMEDIATE")
+                claimed = db.scalar(
+                    export_jobs.update()
+                    .where(
+                        export_jobs.c.id == job_id,
+                        export_jobs.c.status == "queued",
+                        export_jobs.c.expires_at > datetime.now(UTC),
+                    )
+                    .values(status="running", started_at=datetime.now(UTC))
+                    .returning(export_jobs.c.id)
+                )
+                if claimed is None:
+                    raise _StoppedError
+                fd = os.open(
+                    self.directory / (str(job_id) + ".part"),
+                    os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                    0o600,
+                )
+                os.fchmod(fd, 0o600)
+            return os.fdopen(fd, "wb")
+        except BaseException:
+            if fd is not None:
+                os.close(fd)
+            raise
+
+    def _progress(self, job_id: UUID, processed: int, failed: int) -> None:
+        with self.engine.begin() as db:
+            changed = db.scalar(
+                export_jobs.update()
+                .where(
+                    export_jobs.c.id == job_id,
+                    export_jobs.c.status == "running",
+                    export_jobs.c.expires_at > datetime.now(UTC),
+                )
+                .values(processed=processed, failed=failed)
+                .returning(export_jobs.c.id)
+            )
+            if changed is None:
+                raise _StoppedError
+
+    def _finish(self, job_id: UUID) -> None:
+        now = datetime.now(UTC)
+        name = str(job_id) + ".zip"
+        with self.engine.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            changed = db.scalar(
+                export_jobs.update()
+                .where(
+                    export_jobs.c.id == job_id,
+                    export_jobs.c.status == "running",
+                    export_jobs.c.expires_at > now,
+                )
+                .values(status="done", finished_at=now, output_filename=name)
+                .returning(export_jobs.c.id)
+            )
+            if changed is None:
+                raise _StoppedError
+            (self.directory / (str(job_id) + ".part")).replace(self.directory / name)
+
+    def _fail(self, job_id: UUID, message: str) -> None:
+        _remove_files(self.directory, job_id)
+        with self.engine.begin() as db:
+            db.execute(
+                export_jobs.update()
+                .where(export_jobs.c.id == job_id, export_jobs.c.status.in_(_ACTIVE))
+                .values(status="failed", finished_at=datetime.now(UTC), failure=message)
+            )
+
+    async def _run(self, client: ImmichClient, plan: _Plan) -> None:
+        try:
+            async with self._slots:
+                await require_immich_identity(client, self.engine)
+                with self._begin(plan.id) as stream:
+                    await self._write(client, plan, stream)
+                    if stream.tell() > self._limit:
+                        raise _ByteLimitError
+                self._finish(plan.id)
+        except _StoppedError:
+            _remove_files(self.directory, plan.id)
+        except _ByteLimitError:
+            self._fail(plan.id, "The export exceeds the configured ZIP byte limit.")
+        except asyncio.CancelledError:
+            self._fail(plan.id, "The server stopped before this export finished.")
+            raise
+        except (ImmichError, ImmichIdentityError):
+            self._fail(plan.id, "Could not verify the configured Immich account.")
+        except ImageProcessingError:
+            self._fail(plan.id, "No selected photos could be exported.")
+        except Exception:
+            self._fail(plan.id, "Could not complete the export.")
+
+    async def _write(self, client: ImmichClient, plan: _Plan, stream: BinaryIO) -> None:
+        written = failed = 0
+        with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
+            for processed, asset_id in enumerate(plan.assets, start=1):
+                try:
+                    source = await client.download_original(
+                        asset_id, edited=plan.profile.prefer_edited
+                    )
+                    jpeg = await asyncio.to_thread(
+                        process_jpeg,
+                        source,
+                        plan.profile.image_options(),
+                        plan.metadata,
+                        max_pixels=self._pixels,
+                    )
+                except (ImmichError, ImageProcessingError):
+                    failed += 1
+                else:
+                    # Reserve local/central entry headers, ZIP64 extras and the trailer.
+                    if stream.tell() + len(jpeg) + (written + 1) * 256 + 256 > self._limit:
+                        raise _ByteLimitError
+                    written += 1
+                    archive.writestr(f"{written:04d}.jpg", jpeg)
+                self._progress(plan.id, processed, failed)
+        if written == 0:
+            raise ImageProcessingError("No selected photos could be exported.")

@@ -24,6 +24,7 @@ from app.services.exclusions import exclude_photo, excluded_assets, restore_phot
 from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.immich import ImmichError, ImmichNotFoundError, ThumbnailSize
 from app.services.people import saved_person_ids
+from app.services.profiles import list_profiles
 from app.services.review import (
     PAGE_SIZE,
     ReviewFilter,
@@ -181,11 +182,13 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, "Start a search to review photos.", 404)
         if view.page > page.pages:
             return RedirectResponse(_url(view, page=page.pages), status_code=303)
+        profiles = await asyncio.to_thread(list_profiles, engine, web.session(request).account.id)
         return await web.account_page(
             request,
             "review.html",
             {
                 "page": page,
+                "profiles": profiles,
                 "view": view,
                 "url": _url,
                 "limit_message": discovery_stop_message(page.run.stop_reason, page.total),

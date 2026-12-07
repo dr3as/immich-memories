@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Photo export · Immich Memories{% endblock %}
+{% block head_extra %}
+{% if job and job.active %}<meta http-equiv="refresh" content="3">{% endif %}
+{% endblock %}
+{% block content %}
+<h1>Photo export</h1>
+<p><a href="/review">Back to review</a></p>
+{% if job %}
+<p role="status">{{ job.status | capitalize }}. {{ job.processed }} of {{ job.total }} processed.</p>
+<p>{{ job.failed }} {{ 'photo' if job.failed == 1 else 'photos' }} failed.</p>
+{% if job.failure %}<p role="alert">{{ job.failure }}</p>{% endif %}
+{% if job.downloadable %}
+<p><a href="/exports/{{ job.id }}/download">Download ZIP</a></p>
+<p>Exports expire after 24 hours.</p>
+{% endif %}
+{% endif %}
+{% endblock %}
