@@ -223,7 +223,8 @@ and fail clearly on missing required ones.
 required `people`, `total`, `hidden` and optional `hasNextPage` (treat absent as
 "no more pages" only when `people` is shorter than `size`). Only named, non-hidden
 people are offered by default. The application verifies the saved Immich
-account before it lists people or retrieves a person thumbnail. The directory
+account before it lists people or retrieves a person thumbnail, reusing a
+successful match for up to 60 seconds. The directory
 scans up to 2,000 entries and offers an explicit option to include unnamed
 people. The thumbnail proxy accepts JPEG, PNG and WebP from the existing
 allowlisted operation, subject to the configured media byte limit.
