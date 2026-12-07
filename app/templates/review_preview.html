@@ -15,6 +15,11 @@
       {{ "Deselect this photo" if item.selected else "Select this photo" }}
     </button>
   </form>
+  <form method="post" action="/review/items/{{ item.id }}/exclude">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="run_id" value="{{ run_id }}">
+    <button type="submit">Exclude from future searches</button>
+  </form>
   <figure class="review-preview">
     <img src="/review/items/{{ item.id }}/thumbnail?size=preview" alt="Photo from {{ item.date.date() }}"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
     <figcaption>

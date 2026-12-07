@@ -55,3 +55,9 @@ local TCP servers. Review CI before merge.
 
 Ready for Claude Code's lockfile and browser verification. This branch
 changes the browser harness, pytest and CI configuration, and docs.
+
+## Files currently being modified
+
+Codex is implementing the owner-approved MVP export batch on
+`feat/mvp-export`, including review exclusions, imaging, profiles and
+settings, export job persistence and lifecycle, and installation docs.

@@ -3,13 +3,14 @@
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from itertools import batched
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import RowMapping, select
+from sqlalchemy import RowMapping, select, union_all
 from sqlalchemy.engine import Connection, Engine
 
-from app.database.schema import review_items, review_runs
+from app.database.schema import exclusions, review_items, review_runs
 from app.services.discovery import DiscoveryQuery, DiscoveryResult, DiscoveryStopReason
 
 _RUN_LIFETIME = timedelta(hours=24)
@@ -81,7 +82,17 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
                 random_seed=uuid4(),
             )
         )
-        if result.items:
+        blocked = {
+            asset_id
+            for batch in batched((item.id for item in result.items), 250, strict=False)
+            for asset_id in db.scalars(
+                select(exclusions.c.asset_id).where(
+                    exclusions.c.user_id == query.user_id, exclusions.c.asset_id.in_(batch)
+                )
+            )
+        }
+        items = [item for item in result.items if item.id not in blocked]
+        if items:
             db.execute(
                 review_items.insert(),
                 [
@@ -99,7 +110,7 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
                             if not person.is_hidden
                         ],
                     }
-                    for position, item in enumerate(result.items)
+                    for position, item in enumerate(items)
                 ],
             )
 
@@ -202,18 +213,19 @@ def review_preview(
 
 def allows_thumbnail(engine: Engine, user_id: int, asset_id: UUID) -> bool:
     with engine.connect() as db:
-        return (
-            db.scalar(
-                select(review_items.c.asset_id)
-                .join(review_runs, review_items.c.run_id == review_runs.c.id)
-                .where(
-                    review_runs.c.user_id == user_id,
-                    review_runs.c.created_at > _cutoff(),
-                    review_items.c.asset_id == asset_id,
-                )
+        in_run = (
+            select(review_items.c.asset_id)
+            .join(review_runs, review_items.c.run_id == review_runs.c.id)
+            .where(
+                review_runs.c.user_id == user_id,
+                review_runs.c.created_at > _cutoff(),
+                review_items.c.asset_id == asset_id,
             )
-            is not None
         )
+        excluded = select(exclusions.c.asset_id).where(
+            exclusions.c.user_id == user_id, exclusions.c.asset_id == asset_id
+        )
+        return db.scalar(union_all(in_run, excluded).limit(1)) is not None
 
 
 SelectionAction = Literal["save", "select_all", "deselect_all", "shuffle"]

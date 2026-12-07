@@ -20,6 +20,7 @@ from app.services.discovery import (
     discover_month,
     discovery_stop_message,
 )
+from app.services.exclusions import exclude_photo, excluded_assets, restore_photo
 from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.immich import ImmichError, ImmichNotFoundError, ThumbnailSize
 from app.services.people import saved_person_ids
@@ -283,6 +284,31 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         if not saved:
             return await review_error(request, "This photo is unavailable.", 404)
         return RedirectResponse(_url(view, asset_id=asset_id), status_code=303)
+
+    @router.post("/review/items/{asset_id}/exclude")
+    async def exclude(request: Request, asset_id: UUID) -> Response:
+        try:
+            run_id = UUID(form_text(await read_form(request), "run_id"))
+        except ValueError:
+            return await review_error(request, "The exclusion form is invalid.", 422)
+        if not await asyncio.to_thread(
+            exclude_photo, engine, web.session(request).account.id, run_id, asset_id
+        ):
+            return await review_error(request, "This photo is unavailable.", 404)
+        return RedirectResponse("/review", status_code=303)
+
+    @router.get("/exclusions")
+    async def list_exclusions(request: Request) -> Response:
+        assets = await asyncio.to_thread(excluded_assets, engine, web.session(request).account.id)
+        return await web.account_page(request, "exclusions.html", {"assets": assets})
+
+    @router.post("/exclusions/{asset_id}/restore")
+    async def restore(request: Request, asset_id: UUID) -> Response:
+        if not await asyncio.to_thread(
+            restore_photo, engine, web.session(request).account.id, asset_id
+        ):
+            return await review_error(request, "This exclusion is unavailable.", 404)
+        return RedirectResponse("/exclusions", status_code=303)
 
     @router.get("/review/items/{asset_id}/thumbnail")
     async def thumbnail(

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Excluded photos · Immich Memories{% endblock %}
+{% block content %}
+<h1>Excluded photos</h1>
+<p><a href="/">Home</a> · <a href="/review">Review photos</a></p>
+<div class="review-layout review-grid">
+{% for asset_id in assets %}
+<article>
+  <img src="/review/items/{{ asset_id }}/thumbnail" loading="lazy" alt="Excluded photo {{ loop.index }}">
+  <form method="post" action="/exclusions/{{ asset_id }}/restore">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Restore</button>
+  </form>
+</article>
+{% else %}
+<p>No excluded photos.</p>
+{% endfor %}
+</div>
+{% endblock %}

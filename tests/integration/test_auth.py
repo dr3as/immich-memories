@@ -235,6 +235,9 @@ _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _PEOPLE = {("GET", "/people"), ("POST", "/people"), ("GET", "/people/{person_id}/thumbnail")}
 _REVIEW = {
+    ("GET", "/exclusions"),
+    ("POST", "/exclusions/{asset_id}/restore"),
+    ("POST", "/review/items/{asset_id}/exclude"),
     ("GET", "/search"),
     ("POST", "/search"),
     ("GET", "/review"),
@@ -1779,5 +1782,46 @@ def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
             )
             assert retoggle.status_code == 303
             assert "63 of 63 selected" in (await user.get("/review")).text
+
+    asyncio.run(run())
+
+
+def test_permanent_exclusion_restore_and_owner_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _gallery_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as first, _client(app) as other:
+            await _login(first)
+            await _change(first, _INITIAL, _CHANGED)
+            await _login(other, "Fixture", _NEXT)
+            assert (await _search_gallery(first)).status_code == 303
+            page = await first.get("/review")
+            asset = _ids(page)[0]
+            preview = await first.get(f"/review/items/{asset}")
+            response = await first.post(
+                f"/review/items/{asset}/exclude",
+                headers=_browser(preview),
+                data={"csrf_token": _csrf(preview), "run_id": _ids(preview, "run_id")[0]},
+            )
+            assert response.status_code == 303
+            assert (await _search_gallery(first)).status_code == 303
+            assert asset not in _ids(await first.get("/review"))
+            manage = await first.get("/exclusions")
+            assert asset in manage.text
+            assert (await first.get(f"/review/items/{asset}/thumbnail")).status_code == 200
+            assert (await other.get(f"/review/items/{asset}/thumbnail")).status_code == 404
+            theirs = await other.get("/exclusions")
+            assert asset not in theirs.text
+            path = f"/exclusions/{asset}/restore"
+            assert (
+                await other.post(path, headers=_browser(theirs), data={"csrf_token": _csrf(theirs)})
+            ).status_code == 404
+            assert (
+                await first.post(path, headers=_browser(manage), data={"csrf_token": _csrf(manage)})
+            ).status_code == 303
+            assert (await _search_gallery(first)).status_code == 303
+            assert asset in _ids(await first.get("/review"))
 
     asyncio.run(run())
