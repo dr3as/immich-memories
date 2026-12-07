@@ -33,7 +33,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | Discovery | `app/services/search.py` | Build month/year/person queries, paginate, local-month filtering, dedup by ID |
 | Selection | `app/services/selection.py` | Per-session selection state (server-side, keyed by search session) |
-| Exclusions | `app/services/exclusions.py` | Permanent shared exclusions keyed by globally unique asset UUID |
+| Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
 | Image processing | `app/services/image_processor.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
 | Export | `app/services/export.py` | Job manager, per-job directory, ZIP writer, progress, cancel, retention |
@@ -61,18 +61,19 @@ Modules are created when they get real code (no empty placeholders).
 
 | Table | Key columns |
 |---|---|
-| `instance` | Singleton with server user UUID and last seen version |
-| `settings` | Singleton with typed metadata flags (capture date/time, camera, GPS) and the edited-source default |
-| `exclusions` | Asset UUID, UTC creation time and optional reason |
-| `export_profiles` | Name, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
-| `export_jobs` | Job UUID, creator FK, status, UTC timestamps, snapshot of export choices and output basename |
-| `asset_hashes` | Asset UUID, Immich checksum, perceptual hash and UTC computation time |
+| `instance` | Shared singleton with server user UUID and last seen version |
+| `settings` | One row per user with typed metadata flags (capture date/time, camera, GPS) and the edited-source default |
+| `exclusions` | User ID and asset UUID, UTC creation time and optional reason |
+| `export_profiles` | User ID, name unique within that user, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
+| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, snapshot of export choices and output basename |
+| `asset_hashes` | Shared cache of asset UUID, Immich checksum, perceptual hash and UTC computation time |
 | `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |
 
-Exclusions and profiles are shared under the assumption in ADR-0006. The owner
-has yet to confirm the sharing model. Authentication and sessions follow in #6.
-Settings outside the initial typed columns are added with the features that use
-them. The instance row and export snapshots hold no connection secrets.
+Settings, exclusions, profiles and jobs are scoped to their owner (ADR-0006).
+The settings, exclusions and profiles are deleted with that user. Export jobs
+block user deletion until job files and rows have been removed. Authentication,
+sessions and owner-scoped queries follow in #6. Settings outside the initial
+typed columns are added with the features that use them. The instance row and export snapshots hold no connection secrets.
 
 ## Technology choices vs. specification
 

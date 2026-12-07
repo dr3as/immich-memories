@@ -47,7 +47,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | CSRF | Synchronizer token on all state-changing requests (HTMX sends header), `SameSite=Strict`, Origin check |
 | Spoofed proxy auth headers | No header-based auth; `--no-proxy-headers` by default, trusted proxy list must be configured explicitly |
 | Default credentials (`admin`/`admin`, ADR-0006) | Password-change-only session until the default password is changed (no other route reachable); first login must happen locally — localhost-only binding by default, and remote access must not be enabled before the password is changed; startup log warning while unchanged; login rate limiting |
-| Privilege escalation between users | Role check on user management and settings routes; users can only access their own export jobs; last admin cannot be removed |
+| Privilege escalation between users | Role checks on user management and owner-scoped queries in #6. Users can only read or change their own settings, exclusions, export profiles and jobs. The last admin cannot be removed. |
 
 ### 4.2 API credentials
 

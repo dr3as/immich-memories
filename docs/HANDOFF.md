@@ -5,7 +5,7 @@ No secrets or private user information.
 
 ## Current status
 
-- **Date:** 2026-12-06
+- **Date:** 2026-12-07
 - **Last agent:** Codex
 - **Active milestone:** v0.1.0 – Foundation
 - **Current branch:** `feat/7-sqlite-persistence`
@@ -24,9 +24,11 @@ No secrets or private user information.
 - Added migration, schema parity, permissions, PRAGMA, constraint and security
   tests using synthetic data. No HTTP routes were added.
 - Replaced the custom collation with a plain unique `username_key`, derived by
-  `normalize_username()` using NFKC and case folding. Seeded the settings
-  singleton from its column defaults. Added class-only startup diagnostics and
-  tests for plain-SQLite maintenance and complete migration rollback.
+  `normalize_username()` using NFKC and case folding. Added class-only startup diagnostics and tests for
+  plain-SQLite maintenance and complete migration rollback.
+- Applied the owner’s per-user data decision in the unreleased initial schema:
+  settings, exclusions, profiles and jobs are scoped to a user. Immich identity
+  and the perceptual-hash cache remain instance-level.
 
 ## Tests actually executed (Codex sandbox, Python 3.13.5)
 
@@ -39,7 +41,7 @@ with `UV_NO_SYNC=1`.
 | `uv run ruff check .` | All checks passed |
 | `uv run ruff format --check .` | 35 files already formatted |
 | `uv run mypy` | Success: no issues found in 19 source files |
-| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 117 passed, 5 deselected, 1 warning in 2.73s |
+| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 120 passed, 5 deselected, 1 warning in 2.92s |
 | `uv run bandit -r app` | No issues identified |
 
 The filter excludes the TestClient cases affected by the sandbox's socketpair
@@ -49,7 +51,12 @@ restriction. The warning is the existing Starlette HTTPX TestClient deprecation.
 
 - #6 adds sessions, password hashing and local first-login bootstrap. It must
   land before any photo routes. The app still exposes only `/healthz`.
-- Exclusions and profiles are shared under the unconfirmed ADR-0006 assumption.
+- #6 must create the settings row in the same transaction as the user and scope
+  queries for settings, exclusions, profiles and jobs to their owner. Migration
+  creates no settings rows. Readers must use persisted values and report a
+  missing settings row instead of inventing defaults.
+- #6/#15 must remove or expire the user’s export files before deleting job rows
+  and then the user. The database blocks user deletion while job rows exist.
 - The database and backup are on the data volume. File permissions do not
   encrypt them. Snapshots must contain only export preferences and profile fields.
 - #6 must use `normalize_username()` for lookups and keep the display username

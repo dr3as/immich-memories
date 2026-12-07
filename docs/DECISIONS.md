@@ -77,13 +77,12 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   - On first start a default account **`admin` / `admin`** exists. Its username and
     password can be changed.
   - Additional user accounts can be created (and removed) from the UI.
+  - **Accepted (owner, 2026-12-06):** exclusions, export profiles, settings and
+    export jobs are per user. Immich identity and the perceptual-hash cache are shared.
 - **Assumptions (change if wrong):**
   - Two roles: *admin* (manages users and application settings) and *user* (search,
     review, export). The default account is an admin; the last admin cannot be
     deleted or demoted.
-  - All users share the same Immich connection, settings, exclusions and export
-    profiles. Independent per-user profiles remain "Future functionality".
-  - Users only see and download their own export jobs.
 - **Security implications:** A well-known default password is a takeover risk if the
   UI is reachable before it is changed. Mitigations: localhost-only binding in the
   example deployment; a persistent warning banner while the default password is in
@@ -150,7 +149,7 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 - **Snapshot:** an export job stores a copy of the metadata choices (and profile)
   that were active when it started; changing Settings later does not affect it.
 - **Note:** Replaces the per-profile "metadata preservation preference" in
-  PROJECT_PLAN §5 with a global setting (§5 updated accordingly). Independent of the
+  PROJECT_PLAN §5 with a per-user setting. Independent of the
   edited/original choice (ADR-0010).
 
 ## ADR-0008 – Tooling: uv, Ruff, Mypy (strict), Bandit, pip-audit
@@ -181,8 +180,10 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
 
 - **Status:** Proposed
 - **Decision:** Declare tables in SQLAlchemy Core metadata and use normal SQL
-  transactions. Model application settings as a singleton with typed columns and
-  database defaults. Record export choices in an export job's JSON snapshot.
+  transactions. Store one typed settings row per user with database defaults.
+  Issue #6 creates that row in the same transaction as the user. Readers must
+  use the stored row and report a missing row instead of substituting defaults.
+  Record export choices in an export job's JSON snapshot.
 - **Rationale:** Core keeps SQL and transaction boundaries explicit and avoids
   ORM identity state. Typed settings let SQLite enforce defaults and constraints.
   Job snapshots preserve the settings the job used after preferences change.
