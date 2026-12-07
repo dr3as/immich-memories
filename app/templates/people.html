@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Select people · Immich Memories{% endblock %}
+{% block content %}
+<h1>Select people</h1>
+<p><a href="/">Home</a></p>
+{% if listing %}
+  {% if listing.stale_count %}
+    <p role="status">{{ listing.stale_count }} saved {{ "person is" if listing.stale_count == 1 else "people are" }} no longer available. Saving removes them from your selection.</p>
+  {% endif %}
+  {% if listing.truncated %}
+    <p role="status">Only part of the people list could be loaded. Saved choices beyond this list are kept.</p>
+  {% endif %}
+  {% if include_unnamed %}
+    <p><a href="/people">Hide unnamed people</a></p>
+  {% else %}
+    <p><a href="/people?include_unnamed=true">Show unnamed people</a></p>
+  {% endif %}
+  {% if not listing.choices %}
+    <p>No people are available in this view.</p>
+  {% endif %}
+  <form method="post" action="{{ people_url }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <fieldset>
+      <legend>Choose up to 25 people</legend>
+      <div class="people-grid">
+        {% for person in listing.choices %}
+          <label>
+            <img src="/people/{{ person.id }}/thumbnail" alt="{{ person.name or 'Unnamed person' }}" loading="lazy" width="112" height="112">
+            <span><input type="checkbox" name="person_id" value="{{ person.id }}"{% if person.id in listing.selected %} checked{% endif %}> {{ person.name or "Unnamed person" }}</span>
+          </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <button type="submit">Save selection</button>
+  </form>
+{% endif %}
+{% endblock %}

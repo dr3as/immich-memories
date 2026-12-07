@@ -64,6 +64,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control |
 |---|---|
 | SSRF via user-supplied URLs | Immich URL is admin config (env), not a UI field; no endpoint accepts URLs; asset IDs validated as UUIDs before path construction |
+| Person-thumbnail proxy abuse | Authenticated same-origin route accepts a UUID only and checks the saved Immich account. The client uses its configured origin and fixed allowlisted path. The proxy allows declared JPEG, PNG and WebP only, applies the byte limit and sends `nosniff` with private caching that varies by session cookie. |
 | Redirect to other host carrying `x-api-key` | `follow_redirects=False`; any 3xx is an error |
 | DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O |

@@ -203,6 +203,9 @@ def test_remaining_typed_methods() -> None:
                 assert request.url.params["edited"] == "true"
             case path:
                 assert path == f"/people/{_ID}/thumbnail"
+                return httpx.Response(
+                    200, content=b"synthetic media", headers={"content-type": "image/webp"}
+                )
         return httpx.Response(200, content=b"synthetic media")
 
     async def run() -> None:
@@ -211,7 +214,9 @@ def test_remaining_typed_methods() -> None:
             assert (await client.current_user()).id == UUID(_ID)
             assert (await client.asset_info(_ID)).id == UUID(_ID)
             assert await client.asset_thumbnail(_ID, size="preview") == b"synthetic media"
-            assert await client.person_thumbnail(_ID) == b"synthetic media"
+            person_thumbnail = await client.person_thumbnail(_ID)
+            assert person_thumbnail.content == b"synthetic media"
+            assert person_thumbnail.content_type == "image/webp"
             assert await client.download_original(_ID, edited=True) == b"synthetic media"
 
     asyncio.run(run())

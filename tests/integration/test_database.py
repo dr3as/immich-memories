@@ -27,6 +27,7 @@ from app.database.schema import (
     export_profiles,
     instance,
     normalize_username,
+    selected_people,
     settings,
     users,
 )
@@ -208,7 +209,7 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
     with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0002_sessions",
+            "0003_selected_people",
         )
 
 
@@ -292,12 +293,12 @@ def test_pending_migrations_roll_back_together(
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
     versions = migrations / "versions"
-    (versions / "r0003_fixture.py").write_text(
+    (versions / "r0004_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0003_fixture"
-down_revision = "0002_sessions"
+revision = "0004_fixture"
+down_revision = "0003_selected_people"
 
 def upgrade():
     op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
@@ -305,12 +306,12 @@ def upgrade():
     op.execute(settings.update().values(keep_camera=True))
 """
     )
-    (versions / "r0004_fixture.py").write_text(
+    (versions / "r0005_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0004_fixture"
-down_revision = "0003_fixture"
+revision = "0005_fixture"
+down_revision = "0004_fixture"
 
 def upgrade():
     op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
@@ -323,7 +324,7 @@ def upgrade():
 
     with closing(sqlite3.connect(data / _FILENAME)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0002_sessions",)
+            ("0003_selected_people",)
         ]
         assert db.execute(
             "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)
@@ -405,5 +406,42 @@ def test_export_jobs_restrict_user_deletion(tmp_path: Path) -> None:
             assert db.execute(sa.select(users.c.id)).scalar_one() == 1
             assert db.execute(sa.select(settings.c.user_id)).scalar_one() == 1
             assert db.execute(sa.select(export_jobs.c.created_by)).scalar_one() == 1
+    finally:
+        engine.dispose()
+
+
+def test_selected_people_upgrades_existing_r0002_and_cascades(tmp_path: Path) -> None:
+    (tmp_path / _FILENAME).touch(mode=0o600)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            command.upgrade(migration_config(db), "0002_sessions")
+            db.execute(
+                users.insert().values(
+                    id=1,
+                    username="Fixture",
+                    username_key="fixture",
+                    password_hash=_FIXTURE_HASH,
+                    role="user",
+                )
+            )
+            db.execute(settings.insert().values(user_id=1))
+        initialize_database(tmp_path)
+        with engine.begin() as db:
+            assert db.scalar(sa.select(users.c.username)) == "Fixture"
+            assert db.scalar(sa.select(settings.c.user_id)) == 1
+            assert db.execute(sa.select(selected_people)).first() is None
+            db.execute(selected_people.insert().values(user_id=1, person_id=_ID, position=0))
+            assert db.scalar(sa.select(selected_people.c.person_id)) == _ID
+            with pytest.raises(IntegrityError):
+                db.execute(
+                    selected_people.insert().values(user_id=1, person_id=UUID(int=1), position=25)
+                )
+            with pytest.raises(IntegrityError):
+                db.execute(
+                    selected_people.insert().values(user_id=1, person_id=UUID(int=1), position=0)
+                )
+            db.execute(users.delete().where(users.c.id == 1))
+            assert db.execute(sa.select(selected_people)).first() is None
     finally:
         engine.dispose()
