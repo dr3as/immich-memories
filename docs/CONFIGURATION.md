@@ -14,7 +14,7 @@ database, not here.
 | `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Regular file, max 4 KiB, UTF-8, one token. Cannot be combined with the variable above. |
 | `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` | – | CA bundle for an Immich server using a private CA. TLS verification cannot be disabled. |
 | `IMMICH_MEMORIES_IMMICH_MAX_DOWNLOAD_BYTES` | `67108864` (64 MiB) | Positive byte limit per thumbnail or original download. The client stops reading when the limit is exceeded. Set it in the environment or in Compose’s `.env` file. |
-| `IMMICH_MEMORIES_MAX_IMAGE_PIXELS` | `100000000` (100 MP) | Maximum source and output pixel count per export image. |
+| `IMMICH_MEMORIES_MAX_IMAGE_PIXELS` | `60000000` (60 MP) | Maximum source and output pixel count per export image. The default limits memory use in the 1 GiB Compose container. |
 | `IMMICH_MEMORIES_MAX_EXPORT_BYTES` | `2147483648` (2 GiB) | Maximum size of one ZIP archive, including ZIP headers. |
 | `IMMICH_MEMORIES_SESSION_IDLE_SECONDS` | `7200` | Session idle timeout in seconds. Must be positive and at most the absolute timeout. |
 | `IMMICH_MEMORIES_SESSION_ABSOLUTE_SECONDS` | `86400` | Absolute session lifetime in seconds. Maximum 30 days. |
@@ -220,7 +220,10 @@ Manage each user's frame profiles in **Export profiles** and EXIF choices
 in **Metadata settings**. Capture time, camera make/model, and GPS are
 disabled by default. Fit, Fill and Blur all preserve aspect ratio. When
 the original is smaller than the selected frame, the export pads the image
-to reach the frame dimensions without upscaling.
+to reach the frame dimensions without upscaling. When a JPEG can retain at
+least twice the target dimensions, the decoder can reduce its resolution
+before loading the full image into memory. Original-resolution exports still
+decode the full source within the pixel limit.
 
 Archives are private files under `IMMICH_MEMORIES_DATA_DIR/exports/` and expire
 24 hours after the job is created. The job page reports failed photos by count.

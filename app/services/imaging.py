@@ -70,15 +70,18 @@ def _srgb(image: Image, background: str) -> Image:
     from PIL import Image as PillowImage
     from PIL import ImageCms
 
-    has_alpha = "A" in image.getbands() or "transparency" in image.info
-    alpha = image.convert("RGBA").getchannel("A") if has_alpha else None
+    alpha = None
+    if "A" in image.getbands():
+        alpha = image.getchannel("A")
+    elif "transparency" in image.info:
+        alpha = image.convert("RGBA").getchannel("A")
     color = image if image.mode in ("RGB", "CMYK", "L", "LAB") else image.convert("RGB")
     if profile := image.info.get("icc_profile"):
         rgb = ImageCms.profileToProfile(
             color, BytesIO(profile), ImageCms.createProfile("sRGB"), outputMode="RGB"
         )
     else:
-        rgb = color.convert("RGB")
+        rgb = color if color.mode == "RGB" else color.convert("RGB")
     if rgb is None:
         raise ImageProcessingError("Could not convert the colour profile.")
     if alpha is None:
@@ -147,12 +150,25 @@ def process_jpeg(
             ) as image:
                 if image.width * image.height > max_pixels:
                     raise ImageProcessingError("Source image exceeds the pixel limit.")
+                if (
+                    image.format == "JPEG"
+                    and options.width is not None
+                    and options.height is not None
+                ):
+                    width, height = options.width, options.height
+                    if image.getexif().get(274) in (5, 6, 7, 8):
+                        width, height = height, width
+                    # Keep at least twice the target resolution when choosing a JPEG scale.
+                    image.draft("RGB", (width * 2, height * 2))
                 image.load()
                 exif = _metadata(image.getexif(), metadata)
-                oriented = ImageOps.exif_transpose(image)
-                if oriented is None:
-                    raise ImageProcessingError("Could not apply image orientation.")
-                result = _resize(_srgb(oriented, options.background), options)
+                ImageOps.exif_transpose(image, in_place=True)
+                rgb = _srgb(image, options.background)
+                if rgb is not image:
+                    image.close()
+                result = _resize(rgb, options)
+                if result is not rgb:
+                    rgb.close()
                 result.info.clear()
                 output = BytesIO()
                 result.save(output, "JPEG", quality=options.quality, progressive=False, exif=exif)

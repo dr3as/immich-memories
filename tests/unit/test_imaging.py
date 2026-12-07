@@ -1,4 +1,7 @@
+import subprocess
+import sys
 from io import BytesIO
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -126,3 +129,54 @@ def test_fit_fill_and_blur_use_distinct_aspect_preserving_geometry() -> None:
                 assert top[0] > 200 and top[1] < 60
             left = _pixel(output, (7, 40))
             assert left[2] > 200 if mode != "fill" else left[0] > 200
+
+
+@pytest.mark.parametrize("mode", ["fit", "blur_fill"])
+def test_large_jpeg_draft_bounds_peak_rss(tmp_path: Path, mode: str) -> None:
+    if sys.platform != "linux":
+        pytest.skip("The RSS bound uses Linux's KiB units.")
+    source = tmp_path / "synthetic.jpg"
+    make_source = """
+from sys import argv
+from PIL import Image
+
+exif = Image.Exif()
+exif[274] = 6
+with Image.new("RGB", (5000, 8000)) as image:
+    image.paste((255, 255, 255), (2500, 0, 5000, 8000))
+    image.save(argv[1], "JPEG", exif=exif)
+"""
+    subprocess.run(  # noqa: S603 - fixed Python and synthetic fixture path
+        [sys.executable, "-c", make_source, str(source)], check=True, timeout=30
+    )
+
+    check = """
+from io import BytesIO
+from pathlib import Path
+from resource import RUSAGE_SELF, getrusage
+from sys import argv
+
+from PIL import Image
+from app.services.imaging import ImageOptions, MetadataChoices, process_jpeg
+
+content = Path(argv[1]).read_bytes()
+before = getrusage(RUSAGE_SELF).ru_maxrss
+result = process_jpeg(content, ImageOptions(1920, 1080, mode=argv[2]),
+                      MetadataChoices(), max_pixels=60_000_000)
+growth = getrusage(RUSAGE_SELF).ru_maxrss - before
+with Image.open(BytesIO(result)) as image:
+    assert image.size == (1920, 1080)
+    assert max(image.getpixel((960, 270))) < 32
+    assert min(image.getpixel((960, 810))) > 223
+print(growth)
+"""
+    run = subprocess.run(  # noqa: S603 - fixed Python and synthetic fixture path
+        [sys.executable, "-c", check, str(source), mode],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    growth_kib = int(run.stdout)
+    print(f"{mode}: {growth_kib / 1024:.1f} MiB peak RSS growth")
+    assert growth_kib < 250 * 1024, f"{mode} grew peak RSS by {growth_kib / 1024:.1f} MiB"

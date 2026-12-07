@@ -105,7 +105,7 @@ class Settings(BaseSettings):
         description="Maximum bytes per Immich download or thumbnail.",
     )
     max_export_bytes: int = Field(default=2 * 1024**3, gt=0)
-    max_image_pixels: int = Field(default=100_000_000, gt=0)
+    max_image_pixels: int = Field(default=60_000_000, gt=0)
     discovery_max_results: int = Field(default=2_000, ge=1, le=10_000)
     session_idle_seconds: int = Field(default=7200, gt=0, le=2592000)
     session_absolute_seconds: int = Field(default=86400, gt=0, le=2592000)
