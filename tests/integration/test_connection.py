@@ -147,7 +147,11 @@ def test_ping_failure_stops_checks(
 
     monkeypatch.setattr(asyncio, "sleep", no_delay)
 
+    attempts = 0
+
     def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
         assert request.url.path == _PATHS[0]
         assert "x-api-key" not in request.headers
         if code == "timeout":
@@ -166,6 +170,7 @@ def test_ping_failure_stops_checks(
     assert report.findings[0].code == code
     assert _KEY not in repr(report)
     if code == "tls_failed":
+        assert attempts == 1
         assert "IMMICH_MEMORIES_IMMICH_CA_BUNDLE" in report.findings[0].message
     if code == "redirect":
         assert "path prefix" in report.findings[0].message
@@ -197,6 +202,8 @@ def test_api_errors_are_sanitized(tmp_path: Path, path: str, status: int, code: 
     assert report.status is Status.ERROR
     assert report.findings[0].code == code
     assert _KEY not in repr(report)
+    if code == "key_rejected":
+        assert "IMMICH_MEMORIES_IMMICH_API_KEY_FILE" in report.findings[0].message
 
 
 def test_invalid_api_key_configuration(tmp_path: Path) -> None:
@@ -215,15 +222,16 @@ def test_missing_permissions_are_listed_and_stop_identity(tmp_path: Path) -> Non
     assert "asset.view, person.read" in report.findings[0].message
 
 
+@pytest.mark.parametrize("scheme", ["http", "HTTP", "Http"])
 def test_all_and_extra_permissions_admin_and_http_warnings(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, scheme: str
 ) -> None:
     initialize_database(tmp_path)
 
     def handler(request: httpx.Request) -> httpx.Response:
         return _fixture(request, permissions=frozenset({"all", "asset.delete", _KEY}), admin=True)
 
-    report = _check(_settings(tmp_path, immich_url="http://immich.example.invalid"), handler)
+    report = _check(_settings(tmp_path, immich_url=f"{scheme}://immich.example.invalid"), handler)
     log_report(report)
     assert report.status is Status.WARNING
     assert [f.code for f in report.findings] == [
@@ -338,3 +346,29 @@ def test_ok_log_contains_only_code_and_severity(caplog: pytest.LogCaptureFixture
     caplog.set_level(logging.INFO)
     log_report(ConnectionReport((Finding("connection_ok", Status.OK, "Synthetic finding."),)))
     assert caplog.messages == ["Immich connection check code=connection_ok severity=ok"]
+
+
+def test_lifespan_records_unexpected_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def run() -> None:
+        attempted = asyncio.Event()
+
+        async def fail(settings: Settings) -> ConnectionReport:
+            attempted.set()
+            raise RuntimeError(_KEY)
+
+        monkeypatch.setattr("app.main.check_connection", fail)
+        app = create_app(_settings(tmp_path))
+        async with asyncio.timeout(5), app.router.lifespan_context(app):
+            await attempted.wait()
+            assert app.state.connection_report.status is Status.ERROR
+            assert app.state.connection_report.findings[0].code == "check_failed"
+            assert _KEY not in repr(app.state.connection_report)
+
+    asyncio.run(run())
+    assert caplog.messages == [
+        "Immich connection check code=check_failed severity=error exception=RuntimeError"
+    ]
+    assert _KEY not in caplog.text
+    assert caplog.records[0].exc_info is None

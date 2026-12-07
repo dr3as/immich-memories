@@ -21,6 +21,9 @@ def test_defaults_are_unconfigured() -> None:
     [
         ("https://immich.example.lan/", "https://immich.example.lan"),
         ("http://192.168.1.10:2283", "http://192.168.1.10:2283"),
+        ("HTTP://IMMICH.example.lan", "http://immich.example.lan"),
+        ("Http://IMMICH.example.lan:2283/Proxy/", "http://immich.example.lan:2283/Proxy"),
+        ("Http://[FE80::1%25Eth0]:2283", "http://[fe80::1%25Eth0]:2283"),
         ("  https://photos.example.com/immich  ", "https://photos.example.com/immich"),
         ("https://[2001:db8::10]:2283", "https://[2001:db8::10]:2283"),
         ("http://[::1]", "http://[::1]"),

@@ -418,6 +418,7 @@ class ImmichClient:
             # Explicit Request avoids replaying cookies from upstream.
             request = httpx.Request(method, url, headers=headers, params=params, json=body)
             delay = 0.0
+            failure = ImmichUnavailableError
             try:
                 async with self._slots, asyncio.timeout(attempt_seconds):
                     result = await self._exchange(request, limit)
@@ -425,19 +426,20 @@ class ImmichClient:
                 break
             except (httpx.TransportError, TimeoutError) as exc:
                 failure = _transport_failure(exc)
+                if failure is ImmichTLSError:
+                    break
             except (httpx.HTTPError, httpx.InvalidURL):
                 break
             else:
                 if isinstance(result, bytes):
                     return result
-                failure = ImmichUnavailableError
                 delay = result
             if attempt + 1 < _ATTEMPTS:
                 jittered = _JITTER.uniform(0.5, 1.0) * 0.5 * 2**attempt
                 await asyncio.sleep(max(delay, jittered))
         else:
             raise failure("Immich request failed after retries")
-        raise ImmichUnavailableError("Immich request failed")
+        raise failure("Immich request failed")
 
     async def _exchange(self, request: httpx.Request, limit: int) -> bytes | float:
         token = _immich_io.set(True)

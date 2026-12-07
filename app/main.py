@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 
@@ -11,7 +12,9 @@ from fastapi import FastAPI, Request, Response
 from app import __version__
 from app.config import Settings, load_settings
 from app.database import initialize_database
-from app.services.connection import check_connection, log_report
+from app.services.connection import ConnectionReport, check_connection, log_report
+
+_logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
@@ -42,9 +45,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         async def run_check() -> None:
-            report = await check_connection(settings)
+            try:
+                report = await check_connection(settings)
+            except Exception as exc:
+                report = ConnectionReport.error(
+                    "check_failed", "The connection check failed. Check the application logs."
+                )
+                _logger.error(
+                    "Immich connection check code=check_failed severity=error exception=%s",
+                    type(exc).__name__,
+                )
+            else:
+                log_report(report)
             app.state.connection_report = report
-            log_report(report)
 
         task = asyncio.create_task(run_check())
         try:

@@ -125,7 +125,8 @@ def _client_error(error: ImmichError, step: str) -> Finding:
         if step == "key":
             code = "key_rejected"
             message = (
-                "The Immich API key is invalid or revoked. Replace IMMICH_MEMORIES_IMMICH_API_KEY."
+                "The Immich API key is invalid or revoked. Replace IMMICH_MEMORIES_IMMICH_API_KEY "
+                "or the key in IMMICH_MEMORIES_IMMICH_API_KEY_FILE."
             )
         else:
             code = "access_denied"
