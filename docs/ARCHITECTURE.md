@@ -58,6 +58,18 @@ Modules are created when they get real code (no empty placeholders).
   `exports/<job-uuid>.zip`,
   `tmp/<job-uuid>/` (deleted on completion, failure, cancellation and at startup).
 
+## Immich client lifecycle
+
+Each configured FastAPI worker creates one Immich client in its lifespan.
+The startup check and routes use that client, and shutdown closes its HTTP
+pool. Dependencies supply it to routes, including on test overrides.
+The client shares its four request slots and 60-second version cache.
+Discovery, people and thumbnail requests also share a 60-second successful
+identity check per client and database. Concurrent callers share one refresh
+and its result, including failures. A later request retries after a failed
+refresh. Cancelling a request leaves the shared refresh running for other
+waiters. Shutdown cancels outstanding refreshes before closing the client.
+
 ## Data model
 
 | Table | Key columns |

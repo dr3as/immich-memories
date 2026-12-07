@@ -69,7 +69,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O |
 | Oversized or compressed upstream response | Incremental byte limit on media, separate JSON cap, identity encoding only, per-attempt deadline and bounded concurrency |
-| Changed Immich account | A successful check records the account UUID. A different UUID blocks validation and leaves the row unchanged. Before searching, discovery (#9) must match the current `/users/me` UUID against the saved row and fail closed when verification fails (ADR-0014). |
+| Changed Immich account | A successful check records the account UUID. A different UUID blocks validation and leaves the row unchanged. Discovery and people access verify `/users/me` against the saved UUID. A successful match is reused for 60 seconds per client and database, so an upstream account change may take up to 60 seconds to detect. A failed refresh blocks the operation (ADR-0014). |
 | TLS downgrade | TLS verification always on; private CA via `IMMICH_MEMORIES_IMMICH_CA_BUNDLE`; no "insecure" switch. Plain `http://` is allowed for LAN servers but shown as a warning in the connection test |
 
 ### 4.4 Web application

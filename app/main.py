@@ -19,6 +19,8 @@ from app.core.auth_web import AuthWeb
 from app.core.people_web import people_router
 from app.database import create_database_engine, initialize_database
 from app.services.connection import ConnectionReport, check_connection, log_report
+from app.services.identity import cancel_identity_checks
+from app.services.immich import ImmichClient, ImmichConfigurationError, ImmichTLSConfigurationError
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
@@ -55,9 +57,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        client: ImmichClient | None = None
+        config_error: ConnectionReport | None = None
+        if settings.immich_configured:
+            try:
+                client = ImmichClient(settings)
+            except ImmichTLSConfigurationError:
+                config_error = ConnectionReport.error(
+                    "tls_failed",
+                    "Check the Immich certificate and IMMICH_MEMORIES_IMMICH_CA_BUNDLE.",
+                )
+            except ImmichConfigurationError:
+                config_error = ConnectionReport.error(
+                    "invalid_configuration", "Check IMMICH_MEMORIES_IMMICH_URL and the API key."
+                )
+        app.state.immich_client = client
+
         async def run_check() -> None:
             try:
-                report = await check_connection(settings)
+                report = config_error or await check_connection(settings, client)
             except Exception as exc:
                 report = ConnectionReport.error(
                     "check_failed", "The connection check failed. Check the application logs."
@@ -89,7 +107,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     with suppress(asyncio.CancelledError):
                         await task
             finally:
-                engine.dispose()
+                app.state.immich_client = None
+                try:
+                    if client is not None:
+                        try:
+                            await cancel_identity_checks(client)
+                        finally:
+                            await client.aclose()
+                finally:
+                    engine.dispose()
 
     app = FastAPI(
         lifespan=lifespan,
@@ -103,6 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.state.settings = settings
     app.state.connection_report = None
+    app.state.immich_client = None
 
     @app.middleware("http")
     async def security_headers(
@@ -120,7 +147,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     web.install(app)
     app.include_router(admin_router(web))
-    app.include_router(people_router(web, settings, engine))
+    app.include_router(people_router(web, engine))
     if settings.trusted_proxies:
         app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxies)
     return app

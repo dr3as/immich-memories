@@ -31,3 +31,5 @@ project uses [Semantic Versioning](https://semver.org/).
   saved people who are no longer available.
 - Configurable discovery result limit and separate explanations for result,
   scan and page limits.
+- Shared Immich connection pool and identity refresh, plus in-page errors
+  for people selection saves.
