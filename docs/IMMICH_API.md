@@ -123,7 +123,7 @@ POST /api/search/metadata
   "size": 1000,
   "withPeople": true,
   "withExif": false,
-  "orderBy": { "field": "localDateTime", "direction": "asc" },
+  "orderBy": { "field": "localDateTime", "direction": "desc" },
   "filter": {
     "type": { "eq": "IMAGE" },
     "visibility": { "eq": "timeline" },
@@ -143,6 +143,9 @@ token in `assets.nextCursor`. `nextCursor` is **required but nullable** (3.2.0 a
 and must fail the search rather than silently truncate results. Follow-up pages send
 the same body plus `"cursor": "<assets.nextCursor>"`. `size` is 1–1000
 (default 250). Contract tests (#4) cover both cases.
+
+Each item of `filter.or` is a flat `SearchFilterBranch`. The application models
+only its `takenAt` field. Nested `or` is invalid.
 
 ### Why each filter is set explicitly
 
@@ -166,7 +169,9 @@ Partners not shown in the timeline are not searched.
 The person filter matches through **visible faces assigned to the selected person
 group** (`asset_face.personGroupId`). A partner's photo therefore only matches if
 its face is linked to a person the key owner selected (for example a shared person).
-How this behaves in practice must be confirmed with fixtures in #9 and live in #22.
+Discovery keeps partner-owned assets returned by Immich. Synthetic fixtures in
+#9 exercise that behavior. The timeline setting and linked-face rules are
+server behavior and will be checked against a live server in #22.
 
 ### Month and timezone handling
 
@@ -178,10 +183,19 @@ How this behaves in practice must be confirmed with fixtures in #9 and live in #
   The application then keeps only items whose `localDateTime` **year and month** match
   one of the requested year/month pairs (a widened window can pull in the last
   hours of the previous year).
-- Assets without a usable `localDateTime` are excluded and counted in the result
-  summary ("N photos skipped: missing capture date").
+- `AssetResponseDto.localDateTime` is required and non-nullable in 3.2.0–3.4.x.
+  A missing or null date fails client validation. Discovery counts otherwise
+  valid capture wall times before 1900 or later than the current UTC clock plus
+  14 hours as skipped for an unusable capture date.
 - The configured `IMMICH_MEMORIES_TIMEZONE` only determines the default "current
   month" and the current year.
+- Discovery accepts up to 25 selected people. The default range begins at
+  1900 and excludes the current year. It is capped at 200 year branches
+  (ADR-0017).
+- Discovery requests newest-first pages and bounds each run at 2,000 kept
+  results, 25,000 inspected rows and 100 pages. The report marks remaining
+  work as truncated when a bound stops scanning. Its counters cover the
+  rows it inspected.
 
 ### Response fields used
 
