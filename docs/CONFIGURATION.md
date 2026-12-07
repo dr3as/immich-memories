@@ -67,6 +67,26 @@ permissions (see [IMMICH_API.md](IMMICH_API.md)):
 
 Do not use a key with the `all` permission or an admin account's key.
 
+## Check the Immich connection
+
+Startup runs the check once in the background. The application can start when
+Immich is unconfigured or unavailable. Startup logs include each finding’s
+code and severity. To run the same check on demand from the Docker host:
+
+```sh
+docker compose exec immich-memories python -m app.check_connection
+```
+
+The command prints actionable findings and exits with `0` for OK, `1` for warnings,
+and `2` for errors. Replace an admin, `all`, or over-scoped key with a non-admin
+key holding only the required permissions. Plain HTTP is allowed on a trusted
+LAN and produces a warning. Prefer HTTPS and set `IMMICH_MEMORIES_IMMICH_CA_BUNDLE`
+if your server uses a private CA.
+
+If the check reports a changed account, restore the previous connection. The
+check preserves the existing identity and its data. Reset and reconciliation
+will be added in a later admin workflow.
+
 ## First login (planned in #6, not implemented yet)
 
 The first start creates the account `admin` with password `admin` (ADR-0006). The

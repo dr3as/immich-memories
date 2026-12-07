@@ -132,8 +132,12 @@ class Settings(BaseSettings):
             raise ValueError("Immich URL must include a host name")
         if parts.netloc.endswith(":"):
             raise ValueError("Immich URL has an empty port")
-        # Normalise: no trailing slash, the client appends API paths itself.
-        return value.rstrip("/")
+        authority = parts.netloc.lower()
+        if parts.netloc.startswith("["):
+            # The IPv6 interface identifier is case-sensitive.
+            address, delimiter, zone = parts.netloc.partition("%")
+            authority = address.lower() + delimiter + zone
+        return parts._replace(netloc=authority, path=parts.path.rstrip("/")).geturl()
 
     @field_validator("immich_api_key")
     @classmethod

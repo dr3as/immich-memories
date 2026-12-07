@@ -55,7 +55,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|
 | Key leakage via logs/errors | `SecretStr`; configuration loaded once at startup through `load_settings()`, which emits a sanitized `ConfigError` (no input values, original `ValidationError` not chained); tests for direct and environment-sourced keys; CI checks container logs for a synthetic key; Immich client suppresses HTTPX/HTTP Core wire logs during requests and returns typed, sanitized errors without upstream bodies or exception chains |
 | Key exposure to browser | Browser never talks to Immich; all thumbnails proxied |
-| Over-privileged key | Documented minimum permissions; connection test reads `GET /api/api-keys/me` and warns on extra or `all` permissions |
+| Over-privileged key | Documented minimum permissions; connection check rejects missing permissions, warns on extra or `all` permissions, and checks `isAdmin` with `GET /api/users/me` |
 | Key at rest | Docker secret file (`*_FILE`) owned by UID 10001 with mode `0400`, read with a hard size bound, regular files only; never stored in SQLite or settings |
 
 ### 4.3 Application → Immich (boundary 2): SSRF and integrity
@@ -67,6 +67,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O |
 | Oversized or compressed upstream response | Incremental byte limit on media, separate JSON cap, identity encoding only, per-attempt deadline and bounded concurrency |
+| Changed Immich account | A successful check records the account UUID. A different UUID blocks validation and leaves the row unchanged. Before searching, discovery (#9) must match the current `/users/me` UUID against the saved row and fail closed when verification fails (ADR-0014). |
 | TLS downgrade | TLS verification always on; private CA via `IMMICH_MEMORIES_IMMICH_CA_BUNDLE`; no "insecure" switch. Plain `http://` is allowed for LAN servers but shown as a warning in the connection test |
 
 ### 4.4 Web application

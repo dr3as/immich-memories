@@ -194,7 +194,7 @@ def test_remaining_typed_methods() -> None:
             case "/api-keys/me":
                 return httpx.Response(200, json={"permissions": ["asset.read"], "ignored": _KEY})
             case "/users/me":
-                return httpx.Response(200, json={"id": _ID})
+                return httpx.Response(200, json={"id": _ID, "isAdmin": False})
             case path if path == f"/assets/{_ID}":
                 return httpx.Response(200, json=_fixture("3.2.0", "search")["assets"]["items"][0])
             case path if path == f"/assets/{_ID}/thumbnail":
@@ -273,7 +273,7 @@ def test_retry_then_success(
         calls += 1
         assert request.extensions["timeout"]["connect"] == 5
         if calls == 2:
-            return httpx.Response(200, json={"id": _ID})
+            return httpx.Response(200, json={"id": _ID, "isAdmin": False})
         if not isinstance(failure, int):
             raise failure("synthetic transport failure")
         return httpx.Response(failure, headers={"Retry-After": "10000"} if failure == 429 else {})
@@ -330,7 +330,7 @@ def test_concurrent_requests_are_bounded() -> None:
             peak = max(peak, active)
             await asyncio.sleep(0)
             active -= 1
-            return httpx.Response(200, json={"id": _ID})
+            return httpx.Response(200, json={"id": _ID, "isAdmin": False})
 
         async with _client(handler) as client:
             await asyncio.gather(*(client.current_user() for _ in range(12)))
@@ -461,7 +461,7 @@ def test_media_uses_longer_attempt_deadline(monkeypatch: pytest.MonkeyPatch) -> 
         if request.url.path.endswith("/original"):
             assert "edited" not in request.url.params
             return httpx.Response(200, content=b"synthetic media")
-        return httpx.Response(200, json={"id": _ID})
+        return httpx.Response(200, json={"id": _ID, "isAdmin": False})
 
     async def run() -> None:
         async with _client(handler) as client:
