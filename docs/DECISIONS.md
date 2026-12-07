@@ -274,3 +274,18 @@ database edits that introduce default credentials require a restart to detect.
   Issue #10 owns the configurable result limit and the user-facing message.
 - **Reconsider if:** Immich supports querying local date parts directly or
   live testing shows a smaller practical limit for filter branches.
+
+
+## ADR-0018 – Keep saved people until the next explicit save
+
+- **Status:** Proposed
+- A directory read counts saved people that are now missing or hidden. The
+  user sees a notice and the preference remains untouched until their next
+  save. A save atomically replaces choices for that application user only.
+- Unnamed people are available through an explicit view. Switching views
+  preserves saved unnamed choices even when the form does not show them.
+  When the bounded directory is incomplete, unscanned saved IDs also stay
+  in the preference. Absence from a partial list cannot establish staleness.
+- The directory scan limit is 2,000 entries. The per-user selection limit is
+  25, matching discovery. A user at the limit may need to open the unnamed
+  view to remove a saved unnamed choice before adding another.
