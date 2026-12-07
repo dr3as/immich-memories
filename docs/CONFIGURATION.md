@@ -186,6 +186,19 @@ than its most recent request would imply. Absolute expiry is unaffected.
 A sustained attacker can saturate the global limit and temporarily block
 logins and self-service account changes until the current window resets.
 
+## Discovery result limit
+
+`IMMICH_MEMORIES_DISCOVERY_MAX_RESULTS` sets the maximum kept photos per
+search. It defaults to 2,000 and accepts integers from 1 to 10,000.
+Individual calls may request a lower limit. Duplicate, excluded and
+out-of-month assets do not fill result slots.
+
+The service scans at most the greater of 25,000 rows or 12 times the
+effective result limit, up to 120,000 rows. The floor gives selective
+searches room to find matches. The page limit equals that row budget
+divided by 250 and rounded up, so short or empty pages cannot cause
+unbounded requests. Discovery reports which limit stopped the search.
+
 ## Resource limits
 
 The example deployment limits the container to 2 CPUs, 1 GiB RAM and 256 processes,

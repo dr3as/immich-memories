@@ -29,3 +29,5 @@ project uses [Semantic Versioning](https://semver.org/).
   selected people and per-user permanent exclusions.
 - Per-user people selection with a private thumbnail proxy and notices for
   saved people who are no longer available.
+- Configurable discovery result limit and separate explanations for result,
+  scan and page limits.

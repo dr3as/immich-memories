@@ -104,6 +104,7 @@ class Settings(BaseSettings):
         gt=0,
         description="Maximum bytes per Immich download or thumbnail.",
     )
+    discovery_max_results: int = Field(default=2_000, ge=1, le=10_000)
     session_idle_seconds: int = Field(default=7200, gt=0, le=2592000)
     session_absolute_seconds: int = Field(default=86400, gt=0, le=2592000)
     trusted_proxies: str = ""

@@ -5,7 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import UUID4, BaseModel, ConfigDict, Field
@@ -26,9 +26,8 @@ from app.services.immich import (
 
 _MIN_YEAR = 1900
 _MAX_YEARS = 200
-_MAX_KEPT = 2_000
-_MAX_SCANNED = 25_000
-_MAX_PAGES = 100
+_MIN_SCAN_BUDGET = 25_000
+_PAGE_SIZE = 250
 _WINDOW = timedelta(hours=14)
 
 
@@ -76,6 +75,9 @@ class DiscoveryItem:
     thumbhash: str | None
 
 
+DiscoveryStopReason = Literal["complete", "result_cap", "scan_cap", "page_cap"]
+
+
 @dataclass(frozen=True, slots=True)
 class DiscoveryResult:
     items: tuple[DiscoveryItem, ...] = field(default=(), repr=False)
@@ -84,7 +86,24 @@ class DiscoveryResult:
     unusable_capture_date: int = 0
     outside_month: int = 0
     excluded: int = 0
-    truncated: bool = False
+    stop_reason: DiscoveryStopReason = "complete"
+
+    @property
+    def truncated(self) -> bool:
+        return self.stop_reason != "complete"
+
+
+def discovery_limit_message(result: DiscoveryResult) -> str | None:
+    """Explain an incomplete result without needing any UI state."""
+    if result.stop_reason == "complete":
+        return None
+    hint = "Narrow the year range or people to see more matches."
+    if result.stop_reason == "result_cap":
+        count = len(result.items)
+        noun = "photo" if count == 1 else "photos"
+        return f"Showing the newest {count:,} matching {noun}. {hint}"
+    limit = "asset scan" if result.stop_reason == "scan_cap" else "page"
+    return f"Search reached the {limit} limit. {hint}"
 
 
 def _utc_now() -> datetime:
@@ -152,9 +171,19 @@ async def discover_month(
     client: ImmichClient,
     engine: Engine,
     *,
+    max_results: int | None = None,
     clock: Callable[[], datetime] = _utc_now,
 ) -> DiscoveryResult:
     """Return bounded newest-first results. The caller supplies the authenticated user ID."""
+    result_cap = settings.discovery_max_results if max_results is None else max_results
+    if not 1 <= result_cap <= settings.discovery_max_results:
+        raise ValueError("Result limit must be between 1 and the configured maximum.")
+    # Small result caps still need room for selective filters. The settings
+    # ceiling bounds the scan at 120,000 rows. Short pages cannot evade its
+    # corresponding request budget.
+    scan_cap = max(_MIN_SCAN_BUDGET, 12 * result_cap)
+    page_cap = (scan_cap + _PAGE_SIZE - 1) // _PAGE_SIZE
+
     now = clock()
     if now.utcoffset() is None:
         raise ValueError("Discovery clock must supply an aware datetime.")
@@ -174,10 +203,10 @@ async def discover_month(
     kept: list[DiscoveryItem] = []
     seen: set[UUID] = set()
     duplicates = unexpected = unusable = outside = excluded = scanned = pages = 0
-    truncated = False
-    async for page in client.iter_search_pages(search_filter, newest_first=True):
+    stop_reason: DiscoveryStopReason = "complete"
+    async for page in client.iter_search_pages(search_filter, size=_PAGE_SIZE, newest_first=True):
         pages += 1
-        remaining = _MAX_SCANNED - scanned
+        remaining = scan_cap - scanned
         candidates: list[Asset] = []
         for asset in page.items[:remaining]:
             scanned += 1
@@ -204,19 +233,23 @@ async def discover_month(
             for asset in candidates:
                 if asset.id in blocked:
                     excluded += 1
-                elif len(kept) < _MAX_KEPT:
+                elif len(kept) < result_cap:
                     kept.append(_item(asset))
                 else:
-                    truncated = True
+                    stop_reason = "result_cap"
 
         more = page.next_cursor is not None
-        truncated = truncated or len(page.items) > remaining
-        if more and (len(kept) >= _MAX_KEPT or scanned >= _MAX_SCANNED or pages >= _MAX_PAGES):
-            truncated = True
-        if truncated:
+        if more and len(kept) >= result_cap:
+            stop_reason = "result_cap"
+        if stop_reason == "complete":
+            if len(page.items) > remaining or (more and scanned >= scan_cap):
+                stop_reason = "scan_cap"
+            elif more and pages >= page_cap:
+                stop_reason = "page_cap"
+        if stop_reason != "complete":
             break
 
     kept.sort(key=lambda item: _wall_time(item.local_date_time), reverse=True)
     return DiscoveryResult(
-        tuple(kept), duplicates, unexpected, unusable, outside, excluded, truncated
+        tuple(kept), duplicates, unexpected, unusable, outside, excluded, stop_reason
     )
