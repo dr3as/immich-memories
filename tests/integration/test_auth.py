@@ -2,10 +2,13 @@ import asyncio
 import re
 import socket
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
 
 import anyio.to_thread
 import httpx
@@ -13,12 +16,14 @@ import pytest
 import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
-from starlette.routing import Mount
+from starlette.routing import BaseRoute, Mount
 
+from app import reset_admin
 from app.config import ConfigError, load_settings
-from app.core.auth import LoginThrottle, password_policy
+from app.core.admin import Result, UserManagement
+from app.core.auth import Auth, LoginThrottle, hash_password, password_policy
 from app.database import create_database_engine
-from app.database.schema import sessions, settings, users
+from app.database.schema import exclusions, export_jobs, export_profiles, sessions, settings, users
 from app.main import create_app
 
 _INITIAL = "admin"
@@ -78,22 +83,24 @@ def _csrf(page: httpx.Response) -> str:
 async def _login(
     client: httpx.AsyncClient, username: str = _INITIAL, supplied: str = _INITIAL
 ) -> httpx.Response:
-    csrf = _csrf(await client.get("/login"))
+    page = await client.get("/login")
+    csrf = _csrf(page)
     return await client.post(
         "/login",
         data={"username": username, "password": supplied, "csrf_token": csrf},
-        headers={"Origin": str(client.base_url).rstrip("/")},
+        headers=_browser(page),
     )
 
 
 async def _change(
     client: httpx.AsyncClient, current: str, new: str, username: str = _INITIAL
 ) -> httpx.Response:
-    csrf = _csrf(await client.get("/account/password"))
+    page = await client.get("/account/password")
+    csrf = _csrf(page)
     return await client.post(
         "/account/password",
         data={"username": username, "current_password": current, "new_password": new},
-        headers={"Origin": str(client.base_url).rstrip("/"), "X-CSRF-Token": csrf},
+        headers={**_browser(page), "X-CSRF-Token": csrf},
     )
 
 
@@ -209,19 +216,49 @@ _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _PRIVATE = {("GET", "/")} | _RESTRICTED
 _ORIGIN = "http://127.0.0.1:8080"
+_ADMIN = {
+    ("GET", "/admin"),
+    ("POST", "/admin/users"),
+    ("POST", "/admin/users/{user_id}/role"),
+    ("POST", "/admin/users/{user_id}/password"),
+    ("GET", "/admin/users/{user_id}/delete"),
+    ("POST", "/admin/users/{user_id}/delete"),
+}
+
+
+def _browser(page: httpx.Response) -> dict[str, str]:
+    return {
+        "Origin": str(page.url.copy_with(path="", query=None)).rstrip("/"),
+        "Referer": str(page.url),
+        "Sec-Fetch-Site": "same-origin",
+    }
 
 
 def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
     app = _app(tmp_path)
-    endpoints = {
-        (method, route.path)
-        for route in app.routes
-        if isinstance(route, APIRoute)
-        for method in (route.methods or ())
-    }
-    assert endpoints == _PUBLIC | _PRIVATE
-    assert [route.path for route in app.routes if isinstance(route, Mount)] == ["/static"]
-    assert all(isinstance(route, (APIRoute, Mount)) for route in app.routes)
+
+    def inventory(routes: list[BaseRoute]) -> tuple[set[tuple[str, str]], list[str]]:
+        endpoints: set[tuple[str, str]] = set()
+        mounts: list[str] = []
+        for route in routes:
+            if isinstance(route, APIRoute):
+                endpoints.update((method, route.path) for method in route.methods or ())
+            elif isinstance(route, Mount):
+                mounts.append(route.path)
+            else:
+                # Recent FastAPI versions keep included routers nested.
+                router = getattr(route, "original_router", None)
+                assert router is not None, type(route)
+                nested, nested_mounts = inventory(router.routes)
+                endpoints.update(nested)
+                mounts.extend(nested_mounts)
+        return endpoints, mounts
+
+    endpoints, mounts = inventory(app.routes)
+    assert endpoints == _PUBLIC | _PRIVATE | _ADMIN
+    assert mounts == ["/static"]
+
+    admin_paths = {(method, path.replace("{user_id}", "1")) for method, path in _ADMIN}
 
     # A test-only route exercises the default policy for a later admin router.
     @app.get("/admin/probe")
@@ -232,10 +269,10 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
         async with _running(app) as client:
             assert (await client.get("/healthz")).status_code == 200
             assert (await client.get("/static/auth.css")).status_code == 200
-            for method, path in _PRIVATE | {("GET", "/admin/probe")}:
+            for method, path in _PRIVATE | admin_paths | {("GET", "/admin/probe")}:
                 assert (await client.request(method, path)).status_code == 401
             assert (await _login(client)).status_code == 303
-            for method, path in (_PRIVATE - _RESTRICTED) | {("GET", "/admin/probe")}:
+            for method, path in (_PRIVATE - _RESTRICTED) | admin_paths | {("GET", "/admin/probe")}:
                 assert (await client.request(method, path)).status_code == 403
             redirected = await client.get("/", headers={"Accept": "text/html"})
             assert redirected.status_code == 303
@@ -247,7 +284,8 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
             try:
                 with engine.begin() as db:
                     db.execute(users.update().values(role="user"))
-                assert (await client.get("/admin/probe")).status_code == 403
+                for method, path in admin_paths | {("GET", "/admin/probe")}:
+                    assert (await client.request(method, path)).status_code == 403
             finally:
                 engine.dispose()
 
@@ -480,3 +518,261 @@ def test_https_origin_proxy_warning_is_once_and_sanitized(
         == 1
     )
     assert "private.example.invalid" not in caplog.text
+
+
+async def _admin_post(
+    client: httpx.AsyncClient, page: httpx.Response, path: str, **fields: str
+) -> httpx.Response:
+    assert page.headers["Referrer-Policy"] == "same-origin"
+    headers = _browser(page)
+    csrf = _csrf(page)
+    for bad_headers, bad_fields in (
+        (headers, fields),
+        (headers, {**fields, "csrf_token": "incorrect"}),
+        ({**headers, "Origin": "https://other.invalid"}, {**fields, "csrf_token": csrf}),
+    ):
+        refused = await client.post(path, data=bad_fields, headers=bad_headers)
+        assert refused.status_code == 403
+    return await client.post(path, data={**fields, "csrf_token": csrf}, headers=headers)
+
+
+def test_admin_browser_flows(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    app = _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as admin, _client(app) as second:
+            assert (
+                "An administrator still uses the default password"
+                in (await admin.get("/login")).text
+            )
+            assert (await _login(admin)).headers["location"] == "/account/password"
+            assert (await _change(admin, _INITIAL, _CHANGED)).status_code == 303
+            page = await admin.get("/admin")
+            assert "An administrator still uses the default password" not in page.text
+            assert (
+                "An administrator still uses the default password"
+                not in (await second.get("/login")).text
+            )
+            created = await _admin_post(
+                admin, page, "/admin/users", username="Member", role="user", password=_NEXT
+            )
+            assert created.status_code == 303
+            assert _NEXT not in created.text
+            with engine.connect() as db:
+                account = db.execute(users.select().where(users.c.username == "Member")).one()
+                user_id, encoded = account.id, account.password_hash
+                assert db.scalar(settings.select().where(settings.c.user_id == user_id)) == user_id
+            path = f"/admin/users/{user_id}"
+            page = await admin.get("/admin")
+            assert "Member" in page.text
+            assert (await _login(second, "member", _NEXT)).headers[
+                "location"
+            ] == "/account/password"
+            assert (await second.get("/admin")).status_code == 403
+            assert (await _change(second, _NEXT, _CHANGED, "Member")).status_code == 303
+            assert (await second.get("/admin")).status_code == 403
+            old_session = second.cookies[_COOKIE]
+            assert (await _admin_post(admin, page, path + "/role", role="admin")).status_code == 303
+            assert (await second.get("/admin")).status_code == 200
+            reset = await _admin_post(admin, page, path + "/password", password=_NEXT)
+            assert reset.status_code == 303
+            assert (await second.get("/")).status_code == 401
+            assert (await _login(second, "Member", _NEXT)).headers[
+                "location"
+            ] == "/account/password"
+            assert (await _change(second, _NEXT, _CHANGED, "Member")).status_code == 303
+            with engine.begin() as db:
+                db.execute(exclusions.insert().values(user_id=user_id, asset_id=uuid4()))
+                db.execute(
+                    export_profiles.insert().values(user_id=user_id, name="Test", jpeg_quality=90)
+                )
+                job_id = uuid4()
+                db.execute(
+                    export_jobs.insert().values(id=job_id, created_by=user_id, settings_snapshot={})
+                )
+            confirm = await admin.get(path + "/delete")
+            assert confirm.status_code == 200 and "Member" in confirm.text
+            without_confirmation = await _admin_post(
+                admin, confirm, path + "/delete", confirmed="no"
+            )
+            assert without_confirmation.status_code == 400
+            blocked = await _admin_post(admin, confirm, path + "/delete", confirmed="yes")
+            assert blocked.status_code == 409 and "owns export jobs" in blocked.text
+            assert (await second.get("/")).status_code == 200
+            with engine.begin() as db:
+                db.execute(export_jobs.delete().where(export_jobs.c.id == job_id))
+            deleted = await _admin_post(admin, confirm, path + "/delete", confirmed="yes")
+            assert deleted.status_code == 303
+            assert (await second.get("/")).status_code == 401
+            with engine.connect() as db:
+                for table in (settings, exclusions, export_profiles, sessions):
+                    assert (
+                        db.scalar(sa.select(table.c.user_id).where(table.c.user_id == user_id))
+                        is None
+                    )
+            for secret in (_NEXT, _CHANGED, encoded, old_session):
+                assert (
+                    secret not in caplog.text + page.text + confirm.text + reset.text + deleted.text
+                )
+            assert _csrf(page) not in caplog.text + reset.text + deleted.text
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
+def test_last_admin_and_self_delete(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            await _login(client)
+            await _change(client, _INITIAL, _CHANGED)
+            page = await client.get("/admin")
+            demotion = await _admin_post(client, page, "/admin/users/1/role", role="user")
+            assert demotion.status_code == 409
+            confirm = await client.get("/admin/users/1/delete")
+            deletion = await _admin_post(client, confirm, "/admin/users/1/delete", confirmed="yes")
+            assert deletion.status_code == 409
+            assert "last administrator" in demotion.text and "last administrator" in deletion.text
+            added = await _admin_post(
+                client, page, "/admin/users", username="Replacement", role="admin", password=_NEXT
+            )
+            assert added.status_code == 303
+            deletion = await _admin_post(client, confirm, "/admin/users/1/delete", confirmed="yes")
+            assert deletion.status_code == 303 and deletion.headers["location"] == "/login"
+            assert _COOKIE not in client.cookies
+            assert (await client.get("/")).status_code == 401
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("operation", ["delete", "demote"])
+def test_two_concurrent_admin_removals_leave_one(tmp_path: Path, operation: str) -> None:
+    app = _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    auth = Auth(engine, load_settings(data_dir=tmp_path))
+    management = UserManagement(auth)
+
+    async def prepare() -> tuple[str, str]:
+        async with _running(app) as first, _client(app) as second:
+            await _login(first)
+            await _change(first, _INITIAL, _CHANGED)
+            response = await _admin_post(
+                first,
+                await first.get("/admin"),
+                "/admin/users",
+                username="Replacement",
+                role="admin",
+                password=_NEXT,
+            )
+            assert response.status_code == 303
+            await _login(second, "Replacement", _NEXT)
+            await _change(second, _NEXT, _CHANGED, "Replacement")
+            return first.cookies[_COOKIE], second.cookies[_COOKIE]
+
+    barrier = Barrier(2)
+
+    def act(token: str) -> Result:
+        actor = auth.session(token)
+        assert actor is not None
+        barrier.wait(timeout=10)
+        if operation == "delete":
+            return management.delete(actor, actor.account.id)
+        return management.change_role(actor, actor.account.id, "user")
+
+    try:
+        tokens = asyncio.run(prepare())
+        with ThreadPoolExecutor(2) as pool:
+            assert set(pool.map(act, tokens)) == {Result.OK, Result.LAST_ADMIN}
+        with engine.connect() as db:
+            assert db.scalars(sa.select(users.c.id).where(users.c.role == "admin")).one()
+    finally:
+        engine.dispose()
+
+
+def test_recovery_cli_and_startup_banner(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("IMMICH_MEMORIES_DATA_DIR", str(tmp_path))
+    app = _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                users.insert().values(
+                    username="Member",
+                    username_key="member",
+                    role="user",
+                    password_hash=hash_password(_NEXT),
+                )
+            )
+        for name in ("missing", "Member"):
+            assert reset_admin.main([name]) == 1
+            assert capsys.readouterr().out == ""
+
+        async def run() -> None:
+            async with _running(app) as client:
+                await _login(client)
+                assert reset_admin.main(["ADMIN"]) == 0
+                captured = capsys.readouterr()
+                temporary = captured.out.strip()
+                assert len(temporary) >= 32 and captured.out == temporary + "\n"
+                assert temporary not in caplog.text + captured.err
+                assert (await client.get("/account/password")).status_code == 401
+                login_page = await client.get("/login")
+                assert "An administrator still uses the default password" not in login_page.text
+                assert temporary not in login_page.text
+                assert (await _login(client, "admin", temporary)).headers[
+                    "location"
+                ] == "/account/password"
+
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+    monkeypatch.setenv("IMMICH_MEMORIES_DATA_DIR", str(tmp_path / "missing"))
+    assert reset_admin.main(["admin"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and str(tmp_path) not in captured.err
+
+
+def test_banner_shown_to_signed_in_admin_until_default_account_renamed(tmp_path: Path) -> None:
+    _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                users.insert().values(
+                    username="Operator",
+                    username_key="operator",
+                    role="admin",
+                    password_hash=hash_password(_CHANGED),
+                )
+            )
+        app = _app(tmp_path)
+
+        async def run() -> None:
+            async with _running(app) as operator, _client(app) as anonymous:
+                await _login(operator, "Operator", _CHANGED)
+                assert 'role="status"' in (await operator.get("/admin")).text
+                assert 'role="status"' in (await anonymous.get("/login")).text
+                with engine.begin() as db:
+                    db.execute(
+                        users.update()
+                        .where(users.c.id == 1)
+                        .values(
+                            username="Renamed",
+                            username_key="renamed",
+                        )
+                    )
+                assert 'role="status"' not in (await operator.get("/admin")).text
+                assert 'role="status"' not in (await anonymous.get("/login")).text
+
+        asyncio.run(run())
+    finally:
+        engine.dispose()
