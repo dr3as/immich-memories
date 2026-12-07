@@ -10,6 +10,9 @@ No secrets or private user information.
   and configurable discovery limits. Migration r0004 stores one review run
   per user. Review supports 60-photo pages, previews, selection, stable
   random order and filter counts without repeating discovery.
+- Paging and Apply View save pending checkbox edits before navigating.
+  Preview pages can select or deselect the current photo. The grid prompts
+  users to save before opening a preview.
 - A successful search replaces the user's previous run. Runs expire after
   24 hours. Startup and session cleanup remove expired rows.
 
@@ -17,12 +20,12 @@ No secrets or private user information.
 
 - `timeout 75s bash -c 'uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest && uv run bandit -r app'`
   → All checks passed! 54 files already formatted. Success: no issues found in
-  38 source files. Pytest collected 235 items and timed out at the existing
+  38 source files. Pytest collected 237 items and timed out at the existing
   `tests/unit/test_main.py` TestClient cases (exit 124), before reaching Bandit.
 - `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled' && uv run bandit -r app`
-  → 230 passed, 5 deselected, 1 warning in 52.89s. Bandit: No issues identified.
-- `uv run pytest -q tests/integration/test_database.py tests/integration/test_auth.py -k 'review or search_html or route_inventory or metadata'`
-  → 6 passed, 58 deselected in 4.80s.
+  → 232 passed, 5 deselected, 1 warning in 57.93s. Bandit: No issues identified.
+- `uv run pytest -q tests/integration/test_auth.py -k 'review or preview or route_inventory'`
+  → 5 passed, 43 deselected in 6.08s.
 
 The sandbox blocks socketpair sends. The filter skips five existing TestClient
 cases. The warning is the existing Starlette TestClient deprecation. Used the
