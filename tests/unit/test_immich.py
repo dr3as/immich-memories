@@ -199,6 +199,9 @@ def test_remaining_typed_methods() -> None:
                 return httpx.Response(200, json=_fixture("3.2.0", "search")["assets"]["items"][0])
             case path if path == f"/assets/{_ID}/thumbnail":
                 assert request.url.params["size"] == "preview"
+                return httpx.Response(
+                    200, content=b"synthetic media", headers={"content-type": "image/jpeg"}
+                )
             case path if path == f"/assets/{_ID}/original":
                 assert request.url.params["edited"] == "true"
             case path:
@@ -213,7 +216,9 @@ def test_remaining_typed_methods() -> None:
             assert (await client.api_key_info()).permissions == ["asset.read"]
             assert (await client.current_user()).id == UUID(_ID)
             assert (await client.asset_info(_ID)).id == UUID(_ID)
-            assert await client.asset_thumbnail(_ID, size="preview") == b"synthetic media"
+            preview = await client.asset_thumbnail(_ID, size="preview")
+            assert preview.content == b"synthetic media"
+            assert preview.content_type == "image/jpeg"
             person_thumbnail = await client.person_thumbnail(_ID)
             assert person_thumbnail.content == b"synthetic media"
             assert person_thumbnail.content_type == "image/webp"

@@ -339,7 +339,7 @@ _RASTER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class PersonThumbnail:
+class Thumbnail:
     content: bytes
     content_type: str
 
@@ -564,11 +564,11 @@ class ImmichClient:
                 raise ImmichSchemaError("Immich people pagination did not advance")
             page_number += 1
 
-    async def person_thumbnail(self, person_id: UUID | str) -> PersonThumbnail:
+    async def person_thumbnail(self, person_id: UUID | str) -> Thumbnail:
         media = await self._request(
             "GET", "/api/people/{id}/thumbnail", resource_id=person_id, media=True, image_only=True
         )
-        return PersonThumbnail(media.content, media.image_type)
+        return Thumbnail(media.content, media.image_type)
 
     async def iter_search_pages(
         self, search_filter: SearchFilter, *, size: int = 250, newest_first: bool = False
@@ -600,7 +600,7 @@ class ImmichClient:
     async def asset_info(self, asset_id: UUID | str) -> Asset:
         return await self._json(Asset, "/api/assets/{id}", resource_id=asset_id)
 
-    async def asset_thumbnail(self, asset_id: UUID | str, *, size: ThumbnailSize) -> bytes:
+    async def asset_thumbnail(self, asset_id: UUID | str, *, size: ThumbnailSize) -> Thumbnail:
         if size not in ("thumbnail", "preview"):
             raise ImmichOperationError("Invalid Immich thumbnail size")
         media = await self._request(
@@ -609,8 +609,9 @@ class ImmichClient:
             resource_id=asset_id,
             params={"size": size},
             media=True,
+            image_only=True,
         )
-        return media.content
+        return Thumbnail(media.content, media.image_type)
 
     async def download_original(self, asset_id: UUID | str, *, edited: bool) -> bytes:
         media = await self._request(

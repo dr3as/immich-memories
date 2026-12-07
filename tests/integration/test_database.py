@@ -10,6 +10,7 @@ from uuid import UUID
 import pytest
 import sqlalchemy as sa
 from alembic import command
+from alembic.autogenerate import compare_metadata
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -26,7 +27,10 @@ from app.database.schema import (
     export_jobs,
     export_profiles,
     instance,
+    metadata,
     normalize_username,
+    review_items,
+    review_runs,
     selected_people,
     settings,
     users,
@@ -52,6 +56,7 @@ def test_upgrade_to_head_idempotent_and_no_metadata_diff(tmp_path: Path) -> None
                 ScriptDirectory.from_config(config).get_current_head()
             )
             command.check(config)
+            assert compare_metadata(MigrationContext.configure(connection), metadata) == []
     finally:
         engine.dispose()
 
@@ -209,7 +214,7 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
     with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0003_selected_people",
+            "0004_review_runs",
         )
 
 
@@ -293,12 +298,12 @@ def test_pending_migrations_roll_back_together(
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
     versions = migrations / "versions"
-    (versions / "r0004_fixture.py").write_text(
+    (versions / "r0005_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0004_fixture"
-down_revision = "0003_selected_people"
+revision = "0005_fixture"
+down_revision = "0004_review_runs"
 
 def upgrade():
     op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
@@ -306,12 +311,12 @@ def upgrade():
     op.execute(settings.update().values(keep_camera=True))
 """
     )
-    (versions / "r0005_fixture.py").write_text(
+    (versions / "r0006_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0005_fixture"
-down_revision = "0004_fixture"
+revision = "0006_fixture"
+down_revision = "0005_fixture"
 
 def upgrade():
     op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
@@ -324,7 +329,7 @@ def upgrade():
 
     with closing(sqlite3.connect(data / _FILENAME)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0003_selected_people",)
+            ("0004_review_runs",)
         ]
         assert db.execute(
             "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)
@@ -443,5 +448,31 @@ def test_selected_people_upgrades_existing_r0002_and_cascades(tmp_path: Path) ->
                 )
             db.execute(users.delete().where(users.c.id == 1))
             assert db.execute(sa.select(selected_people)).first() is None
+    finally:
+        engine.dispose()
+
+
+def test_review_migration_preserves_existing_r0003_data(tmp_path: Path) -> None:
+    (tmp_path / _FILENAME).touch(mode=0o600)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            command.upgrade(migration_config(db), "0003_selected_people")
+            db.execute(
+                users.insert().values(
+                    id=1,
+                    username="Fixture",
+                    username_key="fixture",
+                    password_hash=_FIXTURE_HASH,
+                    role="user",
+                )
+            )
+            db.execute(selected_people.insert().values(user_id=1, person_id=_ID, position=0))
+        initialize_database(tmp_path)
+        with engine.connect() as db:
+            assert MigrationContext.configure(db).get_current_revision() == "0004_review_runs"
+            assert db.scalar(sa.select(selected_people.c.person_id)) == _ID
+            assert db.execute(review_runs.select()).first() is None
+            assert db.execute(review_items.select()).first() is None
     finally:
         engine.dispose()

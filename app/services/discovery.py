@@ -95,14 +95,17 @@ class DiscoveryResult:
 
 def discovery_limit_message(result: DiscoveryResult) -> str | None:
     """Explain an incomplete result without needing any UI state."""
-    if result.stop_reason == "complete":
+    return discovery_stop_message(result.stop_reason, len(result.items))
+
+
+def discovery_stop_message(reason: DiscoveryStopReason, count: int) -> str | None:
+    if reason == "complete":
         return None
     hint = "Narrow the year range or people to see more matches."
-    if result.stop_reason == "result_cap":
-        count = len(result.items)
+    if reason == "result_cap":
         noun = "photo" if count == 1 else "photos"
         return f"Showing the newest {count:,} matching {noun}. {hint}"
-    limit = "asset scan" if result.stop_reason == "scan_cap" else "page"
+    limit = "asset scan" if reason == "scan_cap" else "page"
     return f"Search reached the {limit} limit. {hint}"
 
 

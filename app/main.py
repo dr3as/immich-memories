@@ -17,10 +17,12 @@ from app.core.admin_web import admin_router
 from app.core.auth import Auth
 from app.core.auth_web import AuthWeb
 from app.core.people_web import people_router
+from app.core.review_web import review_router
 from app.database import create_database_engine, initialize_database
 from app.services.connection import ConnectionReport, check_connection, log_report
 from app.services.identity import cancel_identity_checks
 from app.services.immich import ImmichClient, ImmichConfigurationError, ImmichTLSConfigurationError
+from app.services.review import clean_expired_reviews
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
@@ -53,6 +55,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     auth = Auth(engine, settings)
     auth.bootstrap()
     auth.clean_expired()
+    clean_expired_reviews(engine)
     web = AuthWeb(auth)
 
     @asynccontextmanager
@@ -93,8 +96,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.sleep(1800)
                 try:
                     await asyncio.to_thread(auth.clean_expired)
+                    await asyncio.to_thread(clean_expired_reviews, engine)
                 except SQLAlchemyError as exc:
-                    _logger.error("Session cleanup failed (%s)", type(exc).__name__)
+                    _logger.error("Session or review cleanup failed (%s)", type(exc).__name__)
 
         tasks = (asyncio.create_task(run_check()), asyncio.create_task(clean_sessions()))
         try:
@@ -148,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     web.install(app)
     app.include_router(admin_router(web))
     app.include_router(people_router(web, engine))
+    app.include_router(review_router(web, settings, engine))
     if settings.trusted_proxies:
         app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxies)
     return app

@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Search photos · Immich Memories{% endblock %}
+{% block content %}
+<h1>Search photos</h1>
+<p><a href="/">Home</a></p>
+{% if count %}
+  <p>{{ count }} saved {{ "person" if count == 1 else "people" }} selected. <a href="/people">Change people</a>.</p>
+{% else %}
+  <p><a href="/people">Choose people</a> before searching.</p>
+{% endif %}
+<form method="post" action="/search">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label for="month">Month</label>
+  <select id="month" name="month">
+    {% for name in ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December") %}
+      <option value="{{ loop.index }}"{% if month == loop.index|string %} selected{% endif %}>{{ name }}</option>
+    {% endfor %}
+  </select>
+  <label for="start-year">First year</label>
+  <input id="start-year" name="start_year" type="number" min="1900" max="9999" placeholder="Any" value="{{ start }}">
+  <label for="end-year">Last year</label>
+  <input id="end-year" name="end_year" type="number" min="1900" max="9999" placeholder="Any" value="{{ end }}">
+  <label><input type="checkbox" name="exclude_current_year" value="yes"{% if exclude %} checked{% endif %}> Exclude the current year</label>
+  <button type="submit"{% if not count %} disabled{% endif %}>Search</button>
+</form>
+{% endblock %}
