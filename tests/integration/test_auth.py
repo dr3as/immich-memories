@@ -1,6 +1,7 @@
 import asyncio
 import re
 import socket
+from base64 import b64decode
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -8,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 from threading import Barrier
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import anyio.to_thread
 import httpx
@@ -19,12 +20,22 @@ from fastapi.routing import APIRoute
 from starlette.routing import BaseRoute, Mount
 
 from app import reset_admin
-from app.config import ConfigError, load_settings
+from app.config import ConfigError, Settings, load_settings
 from app.core.admin import Result, UserManagement
 from app.core.auth import Auth, LoginThrottle, hash_password, password_policy
 from app.database import create_database_engine
-from app.database.schema import exclusions, export_jobs, export_profiles, sessions, settings, users
+from app.database.schema import (
+    exclusions,
+    export_jobs,
+    export_profiles,
+    instance,
+    selected_people,
+    sessions,
+    settings,
+    users,
+)
 from app.main import create_app
+from app.services.immich import ImmichClient
 
 _INITIAL = "admin"
 _CHANGED = "a much longer synthetic passphrase"
@@ -214,7 +225,8 @@ def test_expired_sessions_are_deleted(tmp_path: Path, expiry: str) -> None:
 
 _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
-_PRIVATE = {("GET", "/")} | _RESTRICTED
+_PEOPLE = {("GET", "/people"), ("POST", "/people"), ("GET", "/people/{person_id}/thumbnail")}
+_PRIVATE = {("GET", "/")} | _RESTRICTED | _PEOPLE
 _ORIGIN = "http://127.0.0.1:8080"
 _ADMIN = {
     ("GET", "/admin"),
@@ -258,6 +270,9 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
     assert endpoints == _PUBLIC | _PRIVATE | _ADMIN
     assert mounts == ["/static"]
 
+    private_paths = {
+        (method, path.replace("{person_id}", str(UUID(int=1)))) for method, path in _PRIVATE
+    }
     admin_paths = {(method, path.replace("{user_id}", "1")) for method, path in _ADMIN}
 
     # A test-only route exercises the default policy for a later admin router.
@@ -269,10 +284,12 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
         async with _running(app) as client:
             assert (await client.get("/healthz")).status_code == 200
             assert (await client.get("/static/auth.css")).status_code == 200
-            for method, path in _PRIVATE | admin_paths | {("GET", "/admin/probe")}:
+            for method, path in private_paths | admin_paths | {("GET", "/admin/probe")}:
                 assert (await client.request(method, path)).status_code == 401
             assert (await _login(client)).status_code == 303
-            for method, path in (_PRIVATE - _RESTRICTED) | admin_paths | {("GET", "/admin/probe")}:
+            for method, path in (
+                (private_paths - _RESTRICTED) | admin_paths | {("GET", "/admin/probe")}
+            ):
                 assert (await client.request(method, path)).status_code == 403
             redirected = await client.get("/", headers={"Accept": "text/html"})
             assert redirected.status_code == 303
@@ -860,5 +877,258 @@ def test_banner_shown_to_signed_in_admin_until_default_account_renamed(tmp_path:
                 assert 'role="status"' not in (await anonymous.get("/login")).text
 
         asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
+_PERSON_IDS = tuple(UUID(int=n, version=4) for n in range(1, 7))
+_DIRECTORY_ACCOUNT = UUID(int=100, version=4)
+_PNG = b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+C1ioAAAAASUVORK5CYII="
+)
+
+
+class _PeopleServer:
+    account = _DIRECTORY_ACCOUNT
+    mime = "image/png"
+    status = 200
+    content = _PNG
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.list_pages: list[int] = []
+
+    def respond(self, request: httpx.Request) -> httpx.Response:
+        self.paths.append(request.url.path)
+        if request.url.path == "/api/users/me":
+            return httpx.Response(200, json={"id": str(self.account), "isAdmin": False})
+        if request.url.path == "/api/people":
+            assert request.url.params["withHidden"] == "false"
+            page = int(request.url.params["page"])
+            self.list_pages.append(page)
+            pages = (
+                [(0, "Person B", False), (1, "  ", False)],
+                [(2, "person a", False), (3, "Person Hidden", True)],
+                [(4, "Person <A>", False)],
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "people": [
+                        {"id": str(_PERSON_IDS[index]), "name": name, "isHidden": hidden}
+                        for index, name, hidden in pages[page - 1]
+                    ],
+                    "total": 5,
+                    "hidden": 1,
+                    "hasNextPage": page < len(pages),
+                },
+            )
+        assert request.url.path == f"/api/people/{_PERSON_IDS[0]}/thumbnail"
+        return httpx.Response(
+            self.status, content=self.content, headers={"content-type": self.mime}
+        )
+
+
+def _people_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **values: object
+) -> tuple[FastAPI, _PeopleServer]:
+    server = _PeopleServer()
+
+    def client(config: Settings) -> ImmichClient:
+        return ImmichClient(config, transport=httpx.MockTransport(server.respond))
+
+    monkeypatch.setattr("app.core.people_web.ImmichClient", client)
+    app = _app(
+        tmp_path,
+        immich_url="https://immich.example.invalid",
+        immich_api_key="synthetic-key",
+        **values,
+    )
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(instance.insert().values(id=1, immich_user_id=_DIRECTORY_ACCOUNT))
+            db.execute(
+                users.insert().values(
+                    id=2,
+                    username="Fixture",
+                    username_key="fixture",
+                    role="user",
+                    password_hash=hash_password(_NEXT),
+                )
+            )
+    finally:
+        engine.dispose()
+    return app, server
+
+
+def test_people_preferences_are_private_and_stale_entries_prune_on_save(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+    engine = create_database_engine(tmp_path)
+    stale = _PERSON_IDS[5]
+    try:
+        with engine.begin() as db:
+            db.execute(selected_people.insert().values(user_id=1, person_id=stale, position=0))
+
+        async def run() -> None:
+            async with _client(app) as first, _client(app) as second:
+                await _login(first)
+                await _change(first, _INITIAL, _CHANGED)
+                await _login(second, "Fixture", _NEXT)
+                page = await first.get("/people")
+                assert page.status_code == 200
+                assert server.list_pages == [1, 2, 3]
+                assert "1 saved person is no longer available" in page.text
+                assert str(stale) not in page.text
+                assert "Person Hidden" not in page.text and "Unnamed person" not in page.text
+                assert page.text.index("Person &lt;A&gt;") < page.text.index("person a")
+                assert page.text.index("person a") < page.text.index("Person B")
+                assert 'alt="Person B" loading="lazy"' in page.text
+                unnamed = await first.get("/people?include_unnamed=true")
+                assert "Unnamed person" in unnamed.text and "Person Hidden" not in unnamed.text
+                with engine.connect() as db:
+                    assert db.scalar(sa.select(selected_people.c.person_id)) == stale
+                pick_a = str(_PERSON_IDS[0])
+                pick_b = str(_PERSON_IDS[2])
+                saved = await first.post(
+                    "/people",
+                    data={"person_id": pick_a, "csrf_token": _csrf(page)},
+                    headers=_browser(page),
+                )
+                assert saved.status_code == 303
+                a_page = await first.get("/people")
+                assert "no longer available" not in a_page.text
+                assert f'value="{pick_a}" checked' in a_page.text
+                b_page = await second.get("/people?user_id=1")
+                assert f'value="{pick_a}" checked' not in b_page.text
+                saved = await second.post(
+                    "/people",
+                    data={"person_id": pick_b, "csrf_token": _csrf(b_page), "user_id": "1"},
+                    headers=_browser(b_page),
+                )
+                assert saved.status_code == 303
+                assert f'value="{pick_a}" checked' in (await first.get("/people")).text
+                assert f'value="{pick_b}" checked' in (await second.get("/people")).text
+
+        asyncio.run(run())
+        with engine.connect() as db:
+            actual = db.execute(
+                sa.select(selected_people.c.user_id, selected_people.c.person_id)
+            ).all()
+            assert set(actual) == {(1, _PERSON_IDS[0]), (2, _PERSON_IDS[2])}
+    finally:
+        engine.dispose()
+
+
+def test_people_post_csrf_limit_and_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _client(app) as client:
+            await _login(client, "Fixture", _NEXT)
+            page = await client.get("/people")
+            number_of_calls = len(server.paths)
+            headers = _browser(page)
+            values = {"person_id": [str(UUID(int=i, version=4)) for i in range(26)]}
+            denied = await client.post("/people", data=values, headers=headers)
+            assert denied.status_code == 403
+            values["csrf_token"] = [_csrf(page)]
+            denied = await client.post(
+                "/people", data=values, headers={**headers, "Origin": "https://elsewhere.invalid"}
+            )
+            assert denied.status_code == 403
+            denied = await client.post("/people", data=values, headers=headers)
+            assert denied.status_code == 422
+            assert len(server.paths) == number_of_calls
+
+            server.account = UUID(int=403, version=4)
+            failed = await client.get("/people")
+            assert failed.status_code == 503 and "account changed" in failed.text
+            assert server.paths[number_of_calls:] == ["/api/users/me"]
+
+    asyncio.run(run())
+
+
+def test_thumbnail_proxy_validates_auth_uuid_type_and_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    app, server = _people_app(tmp_path, monkeypatch, immich_max_download_bytes=len(_PNG))
+    url = f"/people/{_PERSON_IDS[0]}/thumbnail"
+
+    async def run() -> None:
+        async with _client(app) as client:
+            assert (await client.get(url)).status_code == 401
+            assert server.paths == []
+            await _login(client, "Fixture", _NEXT)
+            assert (await client.get("/people/not-a-uuid/thumbnail")).status_code == 422
+            assert server.paths == []
+            result = await client.get(url)
+            assert result.status_code == 200 and result.content == _PNG
+            assert result.headers["content-type"] == "image/png"
+            assert result.headers["cache-control"] == "private, max-age=300"
+            assert result.headers["vary"] == "Cookie"
+            assert result.headers["x-content-type-options"] == "nosniff"
+            server.status = 404
+            assert (await client.get(url)).status_code == 404
+            server.status = 200
+            server.mime = "text/html"
+            server.content = b"<p>Synthetic upstream body</p>"
+            unsafe = await client.get(url)
+            assert unsafe.status_code == 502
+            server.mime = "image/png"
+            server.content = _PNG + b"x"
+            oversized = await client.get(url)
+            assert oversized.status_code == 502
+            assert unsafe.json() == oversized.json() == {"detail": "Could not load thumbnail."}
+            assert all(
+                secret not in caplog.text + unsafe.text + oversized.text
+                for secret in ("immich.example.invalid", "synthetic-key", "Synthetic upstream body")
+            )
+            server.account = UUID(int=403, version=4)
+            server.paths.clear()
+            assert (await client.get(url)).status_code == 502
+            assert server.paths == ["/api/users/me"]
+
+    asyncio.run(run())
+
+
+def test_people_save_preserves_unscanned_and_filtered_saved_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _people_app(tmp_path, monkeypatch)
+    engine = create_database_engine(tmp_path)
+    try:
+        with engine.begin() as db:
+            db.execute(
+                selected_people.insert(),
+                [
+                    {"user_id": 2, "person_id": _PERSON_IDS[1], "position": 0},
+                    {"user_id": 2, "person_id": _PERSON_IDS[2], "position": 1},
+                ],
+            )
+        monkeypatch.setattr("app.services.people._MAX_SCANNED", 2)
+
+        async def run() -> None:
+            async with _client(app) as client:
+                await _login(client, "Fixture", _NEXT)
+                page = await client.get("/people")
+                assert "Only part of the people list" in page.text
+                assert "no longer available" not in page.text
+                saved = await client.post(
+                    "/people",
+                    data={"csrf_token": _csrf(page), "person_id": str(_PERSON_IDS[0])},
+                    headers=_browser(page),
+                )
+                assert saved.status_code == 303
+
+        asyncio.run(run())
+        with engine.connect() as db:
+            assert db.scalars(
+                sa.select(selected_people.c.person_id).order_by(selected_people.c.position)
+            ).all() == list(_PERSON_IDS[:3])
     finally:
         engine.dispose()

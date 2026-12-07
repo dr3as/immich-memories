@@ -13,7 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from app.config import Settings
-from app.database.schema import exclusions, instance
+from app.database.schema import MAX_SELECTED_PEOPLE, exclusions
+from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.immich import (
     Asset,
     ImmichClient,
@@ -25,19 +26,17 @@ from app.services.immich import (
 
 _MIN_YEAR = 1900
 _MAX_YEARS = 200
-_MAX_PEOPLE = 25
 _MAX_KEPT = 2_000
 _MAX_SCANNED = 25_000
 _MAX_PAGES = 100
 _WINDOW = timedelta(hours=14)
 
 
+DiscoveryIdentityError = ImmichIdentityError
+
+
 class DiscoveryRangeError(ValueError):
     """The requested years are invalid for the configured current year."""
-
-
-class DiscoveryIdentityError(RuntimeError):
-    """Search is blocked until Immich identity can be verified."""
 
 
 Year = Annotated[int, Field(ge=_MIN_YEAR, le=9999)]
@@ -48,7 +47,7 @@ class DiscoveryQuery(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     user_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
-    person_ids: Annotated[tuple[UUID4, ...], Field(min_length=1, max_length=_MAX_PEOPLE)]
+    person_ids: Annotated[tuple[UUID4, ...], Field(min_length=1, max_length=MAX_SELECTED_PEOPLE)]
     month: Month | None = None
     start_year: Year | None = None
     end_year: Year | None = None
@@ -114,12 +113,6 @@ def _branch(year: int, month: int) -> SearchFilterBranch:
     return SearchFilterBranch(takenAt=TakenAt(gte=start - _WINDOW, lt=end + _WINDOW))
 
 
-def _saved_identity(engine: Engine) -> UUID | None:
-    with engine.connect() as db:
-        value: UUID | None = db.scalar(select(instance.c.immich_user_id).where(instance.c.id == 1))
-        return value
-
-
 def _excluded(engine: Engine, user_id: int, ids: tuple[UUID, ...]) -> set[UUID]:
     with engine.connect() as db:
         return {
@@ -171,11 +164,7 @@ async def discover_month(
     if not years:
         return DiscoveryResult()
 
-    saved = await asyncio.to_thread(_saved_identity, engine)
-    if saved is None:
-        raise DiscoveryIdentityError("Run the Immich connection check first.")
-    if (await client.current_user()).id != saved:
-        raise DiscoveryIdentityError("The connected Immich account changed. Search is blocked.")
+    await require_immich_identity(client, engine)
 
     search_filter = SearchFilter(
         personIds=PersonIds(any=tuple(dict.fromkeys(query.person_ids))),

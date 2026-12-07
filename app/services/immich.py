@@ -7,6 +7,7 @@ import logging
 import ssl
 from collections.abc import AsyncIterator
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from random import SystemRandom
@@ -334,6 +335,21 @@ async def _read_body(response: httpx.Response, limit: int) -> bytes:
     return bytes(buffer)
 
 
+_RASTER_TYPES = frozenset({"image/jpeg", "image/png", "image/webp"})
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class PersonThumbnail:
+    content: bytes
+    content_type: str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _Body:
+    content: bytes
+    image_type: str = ""
+
+
 class ImmichClient:
     """Single-origin client. Use it as an async context manager or call aclose()."""
 
@@ -393,7 +409,8 @@ class ImmichClient:
         params: dict[str, str | int | bool] | None = None,
         body: dict[str, object] | None = None,
         media: bool = False,
-    ) -> bytes:
+        image_only: bool = False,
+    ) -> _Body:
         operation = (method, template)
         if operation not in OPERATIONS:
             raise ImmichOperationError("Immich operation is not allowlisted")
@@ -423,7 +440,7 @@ class ImmichClient:
             failure = ImmichUnavailableError
             try:
                 async with self._slots, asyncio.timeout(attempt_seconds):
-                    result = await self._exchange(request, limit)
+                    result = await self._exchange(request, limit, image_only=image_only)
             except (httpx.UnsupportedProtocol, httpx.ProxyError):
                 break
             except (httpx.TransportError, TimeoutError) as exc:
@@ -433,7 +450,7 @@ class ImmichClient:
             except (httpx.HTTPError, httpx.InvalidURL):
                 break
             else:
-                if isinstance(result, bytes):
+                if isinstance(result, _Body):
                     return result
                 delay = result
             if attempt + 1 < _ATTEMPTS:
@@ -443,7 +460,9 @@ class ImmichClient:
             raise failure("Immich request failed after retries")
         raise failure("Immich request failed")
 
-    async def _exchange(self, request: httpx.Request, limit: int) -> bytes | float:
+    async def _exchange(
+        self, request: httpx.Request, limit: int, *, image_only: bool
+    ) -> _Body | float:
         token = _immich_io.set(True)
         try:
             response = await self._http.send(request, stream=True)
@@ -453,7 +472,13 @@ class ImmichClient:
                 if status in _RETRY_STATUSES:
                     return _retry_after(response.headers.get("retry-after"))
                 self._check_status(status)
-                return await _read_body(response, limit)
+                image_type = ""
+                if image_only:
+                    image_type = response.headers.get("content-type", "").split(";", 1)[0]
+                    image_type = image_type.strip().lower()
+                    if image_type not in _RASTER_TYPES:
+                        raise ImmichResponseError("Immich returned an unsupported image type")
+                return _Body(await _read_body(response, limit), image_type)
             finally:
                 await response.aclose()
         finally:
@@ -485,7 +510,7 @@ class ImmichClient:
     ) -> Model:
         data = await self._request(method, path, resource_id=resource_id, params=params, body=body)
         try:
-            return model.model_validate_json(data)
+            return model.model_validate_json(data.content)
         except ValidationError:
             pass
         raise ImmichSchemaError(f"Immich response did not match {model.__name__}")
@@ -539,10 +564,11 @@ class ImmichClient:
                 raise ImmichSchemaError("Immich people pagination did not advance")
             page_number += 1
 
-    async def person_thumbnail(self, person_id: UUID | str) -> bytes:
-        return await self._request(
-            "GET", "/api/people/{id}/thumbnail", resource_id=person_id, media=True
+    async def person_thumbnail(self, person_id: UUID | str) -> PersonThumbnail:
+        media = await self._request(
+            "GET", "/api/people/{id}/thumbnail", resource_id=person_id, media=True, image_only=True
         )
+        return PersonThumbnail(media.content, media.image_type)
 
     async def iter_search_pages(
         self, search_filter: SearchFilter, *, size: int = 250, newest_first: bool = False
@@ -577,19 +603,21 @@ class ImmichClient:
     async def asset_thumbnail(self, asset_id: UUID | str, *, size: ThumbnailSize) -> bytes:
         if size not in ("thumbnail", "preview"):
             raise ImmichOperationError("Invalid Immich thumbnail size")
-        return await self._request(
+        media = await self._request(
             "GET",
             "/api/assets/{id}/thumbnail",
             resource_id=asset_id,
             params={"size": size},
             media=True,
         )
+        return media.content
 
     async def download_original(self, asset_id: UUID | str, *, edited: bool) -> bytes:
-        return await self._request(
+        media = await self._request(
             "GET",
             "/api/assets/{id}/original",
             resource_id=asset_id,
             params={"edited": True} if edited else None,
             media=True,
         )
+        return media.content
