@@ -77,8 +77,9 @@ HTTP also produce warnings. For the administrator check, `/users/me` returns
 
 A successful check, including a warning result, records the Immich user UUID
 and version in the instance row. A different UUID leaves that row unchanged
-and returns an error. Discovery (#9) must refuse searches until an admin has
-resolved the mismatch. See ADR-0014 for the identity boundary.
+and returns an error. Before searching, discovery (#9) must verify the current
+UUID through `/users/me` against the saved instance row. Searches require a
+verified match regardless of the startup report. See ADR-0014.
 
 [api32]: https://github.com/immich-app/immich/blob/v3.2.0/open-api/immich-openapi-specs.json
 [api34]: https://github.com/immich-app/immich/blob/v3.4.2/open-api/immich-openapi-specs.json
@@ -100,7 +101,7 @@ requests have a 45-second deadline per attempt and media requests have a
 five-minute deadline per attempt. Both use a 15-second per-read timeout.
 Up to three attempts are made for transport errors, timeouts, 429 and 502–504,
 with exponential backoff, jitter and a 15-second cap on Retry-After. Unsupported
-protocol and proxy errors fail immediately. No redirects are followed. Error
+protocol, proxy and TLS errors fail immediately. No redirects are followed. Error
 messages use the status or schema type without including upstream response data.
 
 Media reads check the byte limit incrementally and expose bytes only after the

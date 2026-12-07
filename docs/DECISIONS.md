@@ -205,8 +205,11 @@ implications, trade-offs, and when to reconsider. Status is one of **Proposed**,
   by exclusions and hashes. An atomic conditional upsert records the first account
   and refreshes the version only when the account still matches.
 - **Security implications:** A different UUID returns a blocking report and
-  preserves the prior row. Discovery must refuse searches until an admin
-  resolves the mismatch. Reset or reconciliation is a separate admin workflow.
+  preserves the prior row. Before searching, discovery (#9) must fetch
+  `GET /users/me` and compare its UUID with the saved instance row. Refuse when
+  the row is missing, the UUID differs, or the current account cannot be
+  verified. The startup report in `app.state.connection_report` is diagnostic
+  only. Reset and reconciliation are a separate admin workflow.
 - **Trade-offs:** A cloned server can retain the same account UUID. This check
   establishes account continuity and cannot independently prove server identity.
 - **Reconsider if:** A stable server identifier becomes available through an
