@@ -88,7 +88,7 @@ class LoginThrottle:
         self._total = 0
         self._counts: dict[tuple[str, str], int] = {}
 
-    def allow(self, client: str, key: str) -> bool:
+    def allow(self, client: str, key: str) -> float | None:
         now = monotonic()
         if now >= self._expires:
             self._expires = now + self.window_seconds
@@ -97,10 +97,15 @@ class LoginThrottle:
         pair = (client, key)
         count = self._counts.get(pair, 0)
         if self._total >= self.global_limit or count >= self.per_pair:
-            return False
+            return None
         self._total += 1
         self._counts[pair] = count + 1
-        return True
+        return self._expires
+
+    def verified(self, client: str, key: str, window: float) -> None:
+        # A slow verification must not clear a later window's attempts.
+        if self._expires == window:
+            self._counts.pop((client, key), None)
 
 
 def hash_password(password: str) -> str:

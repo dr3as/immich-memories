@@ -193,6 +193,7 @@ class AuthWeb:
             raise CSRFRejectedError
 
     async def _login_page(self, request: Request, error: str = "", status: int = 200) -> Response:
+        loopback = request.client is not None and request.client.host in {"127.0.0.1", "::1"}
         payload = f"{token_urlsafe(32)}.{int(time()) + _LOGIN_TTL}"
         csrf = payload + "." + self._login_signature(payload)
         response = self._templates.TemplateResponse(
@@ -201,7 +202,7 @@ class AuthWeb:
             {
                 "csrf_token": csrf,
                 "error": error,
-                "default_admin_warning": await self.auth.default_admin_warning(),
+                "default_admin_warning": loopback and await self.auth.default_admin_warning(),
             },
             status_code=status,
         )
@@ -216,7 +217,8 @@ class AuthWeb:
         key = username_key(form_text(form, "username")) or ""
         password = form_text(form, "password")
         client = request.client.host if request.client else ""
-        if not self.auth.throttle.allow(client, key):
+        window = self.auth.throttle.allow(client, key)
+        if window is None:
             return await self._login_page(request, "Too many attempts. Try again shortly.", 429)
         result = None
         if 0 < len(password) <= PASSWORD_MAX:
@@ -225,6 +227,7 @@ class AuthWeb:
             )
         if result is None:
             return await self._login_page(request, "Invalid username or password.", 401)
+        self.auth.throttle.verified(client, key, window)
         token, restricted = result
         response = RedirectResponse("/account/password" if restricted else "/", status_code=303)
         _cookie(response, request, "session", token)
@@ -248,6 +251,7 @@ class AuthWeb:
                 **values,
                 "csrf_token": session.csrf_token,
                 "is_admin": is_admin,
+                "authenticated": True,
                 "default_admin_warning": is_admin and await self.auth.default_admin_warning(),
             },
             status_code=status,
@@ -298,12 +302,15 @@ class AuthWeb:
                 request, "Choose a password different from your username.", 400
             )
         client = request.client.host if request.client else ""
-        if not self.auth.throttle.allow(client, normalize_username(account.username)):
+        account_key = normalize_username(account.username)
+        window = self.auth.throttle.allow(client, account_key)
+        if window is None:
             return await self._password_page(request, "Too many attempts. Try again shortly.", 429)
         if not 0 < len(current) <= PASSWORD_MAX or not await self.auth.verify(
             account.password_hash, current
         ):
             return await self._password_page(request, "The current password is incorrect.", 403)
+        self.auth.throttle.verified(client, account_key, window)
         if not new and normalize_username(current) == key:
             return await self._password_page(
                 request, "Choose a username different from your password.", 400

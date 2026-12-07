@@ -367,13 +367,95 @@ def test_rate_limits_and_recovery(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = 100.0
     monkeypatch.setattr("app.core.auth.monotonic", lambda: clock)
     limit = LoginThrottle()
-    assert all(limit.allow("127.0.0.1", "fixture") for _ in range(limit.per_pair))
-    assert not limit.allow("127.0.0.1", "fixture")
-    for attempt in range(limit.global_limit - limit.per_pair):
-        assert limit.allow("127.0.0.1", str(attempt))
-    assert not limit.allow("127.0.0.2", "other")
+    old_window = limit.allow("127.0.0.1", "fixture")
+    assert old_window is not None
+    for _ in range(limit.per_pair - 1):
+        assert limit.allow("127.0.0.1", "fixture") is not None
+    assert limit.allow("127.0.0.1", "fixture") is None
+    for _ in range(limit.global_limit - limit.per_pair):
+        window = limit.allow("127.0.0.1", "successful")
+        assert window is not None
+        limit.verified("127.0.0.1", "successful", window)
+    assert limit.allow("127.0.0.2", "other") is None
     clock += limit.window_seconds
-    assert limit.allow("127.0.0.1", "fixture")
+    for _ in range(limit.per_pair):
+        assert limit.allow("127.0.0.1", "fixture") is not None
+    limit.verified("127.0.0.1", "fixture", old_window)
+    assert limit.allow("127.0.0.1", "fixture") is None
+
+
+def test_successful_login_and_account_verification_clear_pair(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            assert (await _login(client)).status_code == 303
+            for _ in range(LoginThrottle.per_pair - 1):
+                assert (await _change(client, _NEXT, _CHANGED)).status_code == 403
+            assert (await _change(client, _INITIAL, _CHANGED)).status_code == 303
+            for _ in range(LoginThrottle.per_pair + 1):
+                assert (await _login(client, supplied=_CHANGED)).status_code == 303
+            for _ in range(LoginThrottle.per_pair):
+                assert (await _login(client, supplied=_NEXT)).status_code == 401
+            assert (await _login(client, supplied=_CHANGED)).status_code == 429
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("peer", "forwarded", "visible"),
+    [
+        ("127.0.0.1", None, True),
+        ("::1", None, True),
+        ("192.0.2.1", None, False),
+        ("192.0.2.1", "127.0.0.1", False),
+        ("192.0.2.2", "::1", True),
+        ("192.0.2.2", "192.0.2.1", False),
+    ],
+)
+def test_login_banner_uses_effective_loopback_address(
+    tmp_path: Path, peer: str, forwarded: str | None, visible: bool
+) -> None:
+    app = _app(tmp_path, trusted_proxies="192.0.2.2")
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app, client=(peer, 50000))
+        headers = {"X-Forwarded-For": forwarded} if forwarded else {}
+        async with httpx.AsyncClient(transport=transport, base_url=_ORIGIN) as client:
+            page = await client.get("/login", headers=headers)
+            assert ('role="status"' in page.text) is visible
+            assert 'action="/logout"' not in page.text
+            failed = await client.post(
+                "/login",
+                headers={**headers, **_browser(page)},
+                data={"csrf_token": _csrf(page), "username": "admin", "password": _NEXT},
+            )
+            assert failed.status_code == 401
+            assert ('role="status"' in failed.text) is visible
+
+    asyncio.run(run())
+
+
+def test_admin_can_sign_out_from_shared_layout(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            await _login(client)
+            await _change(client, _INITIAL, _CHANGED)
+            for path in ("/", "/account/password", "/admin", "/admin/users/1/delete"):
+                page = await client.get(path)
+                assert page.text.count('action="/logout"') == 1
+            logout_form = page.text.split('action="/logout"', 1)[1].split("</form>", 1)[0]
+            match = re.search(r'name="csrf_token" value="([^"]+)"', logout_form)
+            assert match is not None
+            result = await client.post(
+                "/logout", headers=_browser(page), data={"csrf_token": match[1]}
+            )
+            assert result.status_code == 303 and result.headers["location"] == "/login"
+            assert (await client.get("/admin")).status_code == 401
+
+    asyncio.run(run())
 
 
 def test_password_policy_and_username_conflict(tmp_path: Path) -> None:
@@ -757,7 +839,11 @@ def test_banner_shown_to_signed_in_admin_until_default_account_renamed(tmp_path:
         app = _app(tmp_path)
 
         async def run() -> None:
-            async with _running(app) as operator, _client(app) as anonymous:
+            remote = httpx.ASGITransport(app=app, client=("192.0.2.1", 50000))
+            async with (
+                _running(app) as anonymous,
+                httpx.AsyncClient(transport=remote, base_url=_ORIGIN) as operator,
+            ):
                 await _login(operator, "Operator", _CHANGED)
                 assert 'role="status"' in (await operator.get("/admin")).text
                 assert 'role="status"' in (await anonymous.get("/login")).text

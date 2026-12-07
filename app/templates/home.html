@@ -4,8 +4,4 @@
 <p>Signed in as {{ username }}.</p>
 {% if is_admin %}<p><a href="/admin">Manage users</a></p>{% endif %}
 <p><a href="/account/password">Account settings</a></p>
-<form method="post" action="/logout">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <button type="submit">Sign out</button>
-</form>
 {% endblock %}
