@@ -107,6 +107,40 @@ composition rules. Login attempts are limited to five per client IP and
 normalized username and 60 globally in each 60-second window. The counters are
 per process and reset on restart.
 
+## Manage application users
+
+Administrators can open **Manage users** to list accounts, create users,
+change roles, set temporary passwords and confirm deletions. New accounts and
+accounts with a reset password must change it on their next sign-in. Creating a
+user and their settings is atomic. Temporary passwords use the same policy
+as replacement passwords. Resetting a password ends every session for that user.
+
+The last administrator cannot be deleted or demoted. An administrator can
+delete their own account when another administrator exists. Deletion then signs
+them out. An account with export jobs can be deleted once its files and jobs are
+removed.
+
+The login page and signed-in administrator pages show a warning when a startup
+check found an admin whose password was still `admin` and that same account,
+username and password are still present with the admin role. Changing or
+resetting the password, renaming or deleting the account, or demoting it clears
+the warning when no other matching account remains.
+
+## Recover an administrator locally
+
+Run this from a trusted host terminal with access to the running container:
+
+```sh
+docker compose exec immich-memories python -m app.reset_admin <username>
+```
+
+Replace `<username>` with the existing administrator's username. Host or
+container access is the trust boundary for recovery. The command prints one
+random temporary password to stdout, ends the account's sessions and requires a
+password change at the next sign-in. Keep the terminal output private. The
+command exits 0 on success, 1 for an unknown username or non-admin account, and
+2 on a configuration or database error.
+
 ## Network exposure
 
 The example `compose.yaml` publishes the UI on `127.0.0.1:8080` only. To reach it

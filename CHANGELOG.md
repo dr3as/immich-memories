@@ -23,3 +23,5 @@ project uses [Semantic Versioning](https://semver.org/).
   identity checks that preserve the saved identity on mismatch.
 - Local account sign-in, password changes, revocable sessions, and default-deny
   access to application routes.
+- Administrator user management, default-password warnings and a local
+  administrator recovery command.
