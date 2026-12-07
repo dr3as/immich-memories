@@ -35,3 +35,5 @@ project uses [Semantic Versioning](https://semver.org/).
   for people selection saves.
 - Server-rendered search and photo review with per-user runs, selection,
   stable sorting and scoped thumbnail and preview requests.
+- Chromium end-to-end coverage for login, people selection, search and review,
+  including a mobile layout check and CI traces on failure.

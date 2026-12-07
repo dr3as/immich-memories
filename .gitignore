@@ -12,3 +12,5 @@ venv/
 /secrets/
 .env.*
 !.env.example
+
+/test-results/

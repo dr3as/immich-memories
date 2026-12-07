@@ -14,6 +14,22 @@ Thanks for your interest in Immich Memories!
 
 Setup and commands are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## Browser tests
+
+The default `uv run pytest` excludes tests marked `e2e`. To run the gallery
+flow in headless Chromium, install the locked dev dependencies and browser:
+
+```sh
+uv sync --frozen
+uv run playwright install --with-deps chromium
+uv run pytest -m e2e
+```
+
+The test starts the app and a fake Immich on separate loopback ports. It uses
+a temporary database and synthetic accounts and photos. Add
+`--tracing retain-on-failure` to keep a failing run's trace under
+`test-results/`. [Playwright pytest options](https://playwright.dev/python/docs/test-runners)
+
 ## Pull requests
 
 - One issue per PR, small and focused, branch from `main`.
