@@ -7,65 +7,60 @@ No secrets or private user information.
 
 - **Date:** 2026-12-07
 - **Last agent:** Codex
-- **Active milestone:** v0.1.0 – Foundation
-- **Current branch:** `feat/5-connection-test` from `main` at `81632e2`
-- **Related issues:** #5 (connection checks), #6 (auth), #9 (discovery)
-- PRs #27 and #29 are merged. PR #30 is ready for re-review.
+- **Current branch:** `feat/6-auth-core` from merged `main` at `2be7d0c`
+- **Related issues:** #6 (authentication), #9 (discovery), #15 (export routes)
+- PR A implements authentication and sessions. The dependency lock still needs
+  regeneration in a network-enabled environment before review and merge.
+  Start PR B from main only after the owner merges PR A.
 
 ## Recently completed
 
-- Added an immutable Immich connection report, background startup check and
-  `python -m app.check_connection` CLI. Startup publishes the report on
-  `app.state.connection_report` and logs finding codes and severities.
-- The check verifies the server, key, scopes and account with the existing
-  read-only allowlist. It warns about `all`, excess scopes, admin accounts and
-  plain HTTP. It uses the merged database schema and adds no HTTP routes.
-- A conditional SQLite upsert records the account UUID and version. A mismatch
-  preserves the saved identity and produces a blocking finding. ADR-0014
-  proposes the account UUID as the available identity boundary.
-- Addressed PR #30 feedback. URL normalization preserves plain-HTTP warnings,
-  certificate failures stop immediately, unexpected startup check failures
-  produce a sanitized report, and key rejection mentions both key settings.
+- Added the `0002_sessions` migration, transactional bootstrap and settings
+  creation, Argon2id verification, and session expiry and rotation.
+- Added deny-by-default auth, account forms, login and session CSRF,
+  throttling, and explicitly trusted proxy support. No photo or admin routes
+  ship in PR A.
+- Documented first local login, cookie behavior, timeouts and proxy setup.
+  ADR-0015 proposes signed double-submit protection for login.
 
-## Tests actually executed (Codex sandbox, Python 3.13.5)
-
-Used the cached locked environment with `UV_NO_SYNC=1`.
+## Tests executed (Codex sandbox, Python 3.13.5)
 
 | Command | Result |
 |---|---|
+| `uv add argon2-cffi jinja2 python-multipart` | PyPI DNS lookup failed. Declared runtime dependencies with `uv add --frozen`. |
 | `uv run ruff check .` | All checks passed |
-| `uv run ruff format --check .` | 38 files already formatted |
-| `uv run mypy` | Success: no issues found in 22 source files |
-| `timeout 15s uv run pytest` | Exit 124 at the existing Starlette TestClient cases |
-| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | 155 passed, 5 deselected, 1 warning in 3.88s |
+| `uv run ruff format --check .` | 42 files already formatted |
+| `uv run mypy` | Exit 1, five errors from unavailable Argon2 and Jinja2 imports and their inferred types |
+| `timeout 15s uv run pytest` | Exit 2, three collection errors caused by missing Argon2 |
+| `uv run pytest -k 'not healthz and not security_headers and not api_docs_disabled'` | Same three collection errors |
+| `uv run pytest tests/integration/test_database.py tests/security/test_database_storage.py tests/unit/test_config.py tests/unit/test_immich.py tests/security/test_no_telemetry.py` | 117 passed in 2.59s |
 | `uv run bandit -r app` | No issues identified |
-| `timeout 20s uv run pip-audit --strict` | Exit 1. Sandbox DNS could not resolve PyPI. |
+| `timeout 20s uv run pip-audit --strict` | Exit 1 because sandbox DNS could not resolve PyPI |
 
-The sandbox blocks the socketpair wakeup used by TestClient. The connection
-tests execute the same SQLite transaction inline when this restriction prevents a
-thread wakeup. CI can exercise the real thread handoff and run the full suite and
-audit. The warning is the existing Starlette HTTPX TestClient deprecation.
+Used the previous cached environment with `UV_NO_SYNC=1`. The auth integration
+tests use HTTPX ASGITransport and the FastAPI lifespan directly. In the sandbox,
+they can invoke Argon2 inline if socketpair wakeups are unavailable. Use the
+documented filter above for the existing TestClient cases. Run the full suite and
+the audit after generating the lock. The Docker and Compose jobs also need the
+new frozen lock.
 
-## Outstanding security concerns and limitations
+## Open concerns
 
-- #6 adds sessions, password hashing and first-login bootstrap. It must create
-  each user’s settings in the same transaction and scope settings, exclusions,
-  profiles and jobs to their owner. Readers must use stored settings.
-- #6 should use `normalize_username()` both for lookup and for the stored key.
-  #6/#15 must remove export files and job rows before deleting a user with jobs.
-- Only `/healthz` is exposed. The connection UI and admin identity resolution
-  are future work. Before searching, #9 must call `GET /users/me` and compare
-  its UUID with the saved instance row. Refuse if the row is missing, the UUID
-  differs, or verification fails. Do not rely on `app.state.connection_report`.
-- Identical account UUIDs on cloned servers cannot be distinguished with the
-  allowlisted endpoints. Live Immich verification remains #22.
-- Plain HTTP is allowed on a LAN and generates a warning. SQLite backups share
-  the data volume and rely on file permissions for local protection.
+- Keep the default deployment loopback-only through the first password change.
+  Remote access before that can let someone claim the default account.
+- PR B adds admin user management, the bootstrap warning banner, last-admin
+  protection, and the remaining recovery documentation. Issue #6 stays open.
+- #6/#15 must remove users’ export files and the associated job rows before
+  deleting those users. #15 verifies export-job ownership at the route level.
+- #9 must independently compare the live `/users/me` UUID with the saved
+  instance row. Refuse on missing or mismatched identity or verification error.
+  The startup report is diagnostic only.
 
 ## Recommended next task
 
-Review the issue #5 PR and CI, then implement #6. Discovery stays in #9.
+Claude Code regenerates `uv.lock` and runs the complete checks for PR A. After
+independent review and owner merge, branch `feat/6-user-management` from main.
 
 ## Files currently being modified
 
-None. PR #30 is ready for re-review.
+None. PR A is awaiting dependency lock regeneration and review.

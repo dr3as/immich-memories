@@ -14,6 +14,9 @@ database, not here.
 | `IMMICH_MEMORIES_IMMICH_API_KEY_FILE` | – | Path to a file containing the API key (e.g. `/run/secrets/immich_api_key`). Regular file, max 4 KiB, UTF-8, one token. Cannot be combined with the variable above. |
 | `IMMICH_MEMORIES_IMMICH_CA_BUNDLE` | – | CA bundle for an Immich server using a private CA. TLS verification cannot be disabled. |
 | `IMMICH_MEMORIES_IMMICH_MAX_DOWNLOAD_BYTES` | `67108864` (64 MiB) | Positive byte limit per thumbnail or original download. The client stops reading when the limit is exceeded. Set it in the environment or in Compose’s `.env` file. |
+| `IMMICH_MEMORIES_SESSION_IDLE_SECONDS` | `7200` | Session idle timeout in seconds. Must be positive and at most the absolute timeout. |
+| `IMMICH_MEMORIES_SESSION_ABSOLUTE_SECONDS` | `86400` | Absolute session lifetime in seconds. Maximum 30 days. |
+| `IMMICH_MEMORIES_TRUSTED_PROXIES` | empty | Comma-separated IPs and CIDRs of reverse proxies permitted to send forwarded client IP and scheme headers. |
 | `IMMICH_MEMORIES_TIMEZONE` | `UTC` | IANA timezone (e.g. `Europe/Oslo`) used to decide the current month and year. |
 | `IMMICH_MEMORIES_DATA_DIR` | `/data` | Writable directory for the database and exports. |
 
@@ -87,7 +90,7 @@ If the check reports a changed account, restore the previous connection. The
 check preserves the existing identity and its data. Reset and reconciliation
 will be added in a later admin workflow.
 
-## First login (planned in #6, not implemented yet)
+## First login
 
 The first start creates the account `admin` with password `admin` (ADR-0006). The
 first login only allows changing the password; nothing else is accessible until it is
@@ -98,13 +101,37 @@ tunnel). Do not enable remote access through a reverse proxy or VPN until the de
 password has been changed: anyone who reaches the login page first could set the
 password themselves.
 
+Use 12–1024 characters for a replacement password. It must differ from the
+current password, the default password and the username. There are no
+composition rules. Login attempts are limited to five per client IP and
+normalized username and 60 globally in each 60-second window. The counters are
+per process and reset on restart.
+
 ## Network exposure
 
 The example `compose.yaml` publishes the UI on `127.0.0.1:8080` only. To reach it
 from other devices, put a TLS-terminating reverse proxy in front of it, or use a VPN.
 Do not port-forward the application to the internet. Reverse proxy headers
-(`X-Forwarded-*`) are **not** trusted by default; supported proxy configurations will
-be documented together with authentication (issue #6).
+(`X-Forwarded-*`) are ignored unless the immediate proxy IP is trusted. Set
+`IMMICH_MEMORIES_TRUSTED_PROXIES` to the proxy's address as seen by the app.
+Permit direct access only from that proxy once remote access is enabled.
+
+For nginx terminating TLS, keep the external Host (including a non-default port)
+and overwrite the forwarded IP and scheme headers:
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Use the proxy's actual IP in the trust setting, which can differ between a
+host proxy and a container. HTTPS requests use Secure, HttpOnly, SameSite=Strict
+cookies with a `__Host-` prefix. Loopback HTTP uses separate HttpOnly,
+SameSite=Strict cookies so the first login works on the default deployment.
 
 ## Resource limits
 

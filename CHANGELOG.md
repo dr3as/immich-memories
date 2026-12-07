@@ -21,3 +21,5 @@ project uses [Semantic Versioning](https://semver.org/).
   startup migrations, and retained backups before non-empty upgrades.
 - Immich connection and permission diagnostics, a container CLI, and account
   identity checks that preserve the saved identity on mismatch.
+- Local account sign-in, password changes, revocable sessions, and default-deny
+  access to application routes.
