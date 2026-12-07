@@ -189,25 +189,39 @@ class Auth:
         now = datetime.now(UTC)
         session_id = _digest(token)
         with self.engine.begin() as db:
-            # The conditional write atomically enforces expiry and never revives a dead session.
             row = (
                 db.execute(
-                    sessions.update()
-                    .where(sessions.c.id == session_id, ~self._expired(now))
-                    .values(last_seen_at=now)
-                    .returning(
-                        sessions.c.user_id, sessions.c.password_change_only, sessions.c.csrf_token
+                    sa.select(
+                        users,
+                        sessions.c.password_change_only,
+                        sessions.c.csrf_token,
+                        sessions.c.last_seen_at,
+                        sessions.c.absolute_expires_at,
                     )
+                    .select_from(sessions.join(users, sessions.c.user_id == users.c.id))
+                    .where(sessions.c.id == session_id)
                 )
                 .mappings()
                 .first()
             )
             if row is None:
+                return None
+            if row["absolute_expires_at"] <= now or row["last_seen_at"] <= now - self._idle:
                 db.execute(sessions.delete().where(sessions.c.id == session_id, self._expired(now)))
                 return None
-            account = _account(
-                db.execute(sa.select(users).where(users.c.id == row["user_id"])).mappings().one()
-            )
+            # Short idle windows need finer refreshes to remain usable.
+            refresh_cutoff = now - min(timedelta(seconds=60), self._idle / 2)
+            if row["last_seen_at"] <= refresh_cutoff:
+                db.execute(
+                    sessions.update()
+                    .where(
+                        sessions.c.id == session_id,
+                        ~self._expired(now),
+                        sessions.c.last_seen_at <= refresh_cutoff,
+                    )
+                    .values(last_seen_at=now)
+                )
+            account = _account(row)
         return Session(
             session_id,
             account,
@@ -234,11 +248,17 @@ class Auth:
     async def login(
         self, key: str, password: str, old_token: str | None
     ) -> tuple[str, bool] | None:
-        account = self.account(key)
+        account = await asyncio.to_thread(self.account, key)
         candidate = account.password_hash if account else _dummy_hash()
         if not await self.verify(candidate, password) or account is None:
             return None
         rehash = await self.hash(password) if _hasher.check_needs_rehash(candidate) else None
+        return await asyncio.to_thread(self._finish_login, account, key, old_token, rehash)
+
+    def _finish_login(
+        self, account: Account, key: str, old_token: str | None, rehash: str | None
+    ) -> tuple[str, bool] | None:
+        candidate = account.password_hash
         with self.engine.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             row = (

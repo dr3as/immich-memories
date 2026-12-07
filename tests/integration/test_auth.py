@@ -374,3 +374,109 @@ def test_trusted_proxy_validation(proxy: str) -> None:
 def test_timeout_validation() -> None:
     with pytest.raises(ConfigError, match="IMMICH_MEMORIES_SESSION_IDLE_SECONDS"):
         load_settings(session_idle_seconds=121, session_absolute_seconds=120)
+
+
+def test_browser_form_flow_uses_same_origin_referrers(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+
+            async def post(path: str, page: httpx.Response, **fields: str) -> httpx.Response:
+                assert page.headers["Referrer-Policy"] == "same-origin"
+                return await client.post(
+                    path,
+                    data={"csrf_token": _csrf(page), **fields},
+                    headers={
+                        "Origin": _ORIGIN,
+                        "Referer": str(page.url),
+                        "Sec-Fetch-Site": "same-origin",
+                        "Sec-Fetch-Mode": "navigate",
+                        "Sec-Fetch-Dest": "document",
+                    },
+                )
+
+            login = await client.get("/login")
+            rejected = await client.post(
+                "/login",
+                data={"csrf_token": _csrf(login), "username": _INITIAL, "password": _INITIAL},
+                headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"},
+            )
+            assert rejected.status_code == 403
+            assert not rejected.content
+            signed_in = await post("/login", login, username=_INITIAL, password=_INITIAL)
+            assert signed_in.headers["Location"] == "/account/password"
+            changed = await post(
+                "/account/password",
+                await client.get("/account/password"),
+                username=_INITIAL,
+                current_password=_INITIAL,
+                new_password=_CHANGED,
+            )
+            assert changed.headers["Location"] == "/"
+            home = await client.get("/")
+            assert home.status_code == 200
+            signed_out = await post("/logout", home)
+            assert signed_out.headers["Location"] == "/login"
+            assert (await client.get("/")).status_code == 401
+
+    asyncio.run(run())
+
+
+def test_session_activity_refresh_is_throttled(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            assert (await _login(client)).status_code == 303
+            engine = create_database_engine(tmp_path)
+            try:
+
+                def last_seen() -> datetime:
+                    with engine.connect() as db:
+                        value = db.scalar(sa.select(sessions.c.last_seen_at))
+                        assert isinstance(value, datetime)
+                        return value
+
+                first = last_seen()
+                assert (await client.get("/account/password")).status_code == 200
+                assert last_seen() == first
+                old = datetime.now(UTC) - timedelta(seconds=65)
+                with engine.begin() as db:
+                    db.execute(sessions.update().values(last_seen_at=old))
+                assert (await client.get("/account/password")).status_code == 200
+                assert last_seen() > old
+            finally:
+                engine.dispose()
+
+    asyncio.run(run())
+
+
+def test_https_origin_proxy_warning_is_once_and_sanitized(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            page = await client.get("/login")
+            for _ in range(2):
+                response = await client.post(
+                    "/login",
+                    data={"csrf_token": _csrf(page), "username": _INITIAL, "password": _INITIAL},
+                    headers={
+                        "Origin": "https://private.example.invalid",
+                        "Sec-Fetch-Site": "same-origin",
+                    },
+                )
+                assert response.status_code == 403
+                assert not response.content
+
+    asyncio.run(run())
+    assert (
+        caplog.messages.count(
+            "HTTPS Origin received over HTTP. Check IMMICH_MEMORIES_TRUSTED_PROXIES."
+        )
+        == 1
+    )
+    assert "private.example.invalid" not in caplog.text

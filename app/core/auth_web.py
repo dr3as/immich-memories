@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
+import logging
 from pathlib import Path
 from secrets import token_bytes, token_urlsafe
 from time import time
@@ -23,6 +25,7 @@ _PUBLIC = {("GET", "/healthz"), ("GET", "/login"), ("POST", "/login")}
 _RESTRICTED = {("GET", "/account/password"), ("POST", "/account/password"), ("POST", "/logout")}
 _UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
 _LOGIN_TTL = 600
+_logger = logging.getLogger("uvicorn.error").getChild("authentication")
 
 
 class CSRFRejectedError(Exception):
@@ -112,6 +115,7 @@ class AuthWeb:
     def __init__(self, auth: Auth) -> None:
         self.auth = auth
         self._login_signing_key = token_bytes(32)
+        self._proxy_warning_logged = False
         self._templates = Jinja2Templates(
             env=Environment(
                 loader=FileSystemLoader(_APP / "templates"),
@@ -144,7 +148,11 @@ class AuthWeb:
             return
 
         token = request.cookies.get(_cookie_name(request, "session"))
-        session = self.auth.session(token) if token is not None and valid_token(token) else None
+        session = (
+            await asyncio.to_thread(self.auth.session, token)
+            if token is not None and valid_token(token)
+            else None
+        )
         if session is None:
             raise _restricted_redirect(request, "/login", 401)
         if session.restricted and route not in _RESTRICTED:
@@ -160,6 +168,17 @@ class AuthWeb:
     async def _require_csrf(
         self, request: Request, expected: str | None, *, login: bool = False
     ) -> None:
+        origin = _origin(request.headers.get("origin", ""))
+        if (
+            not self._proxy_warning_logged
+            and request.url.scheme == "http"
+            and origin is not None
+            and origin[0] == "https"
+        ):
+            self._proxy_warning_logged = True
+            _logger.warning(
+                "HTTPS Origin received over HTTP. Check IMMICH_MEMORIES_TRUSTED_PROXIES."
+            )
         if expected is None or not _same_origin(request):
             raise CSRFRejectedError
         sources = request.headers.getlist("x-csrf-token")
@@ -268,7 +287,9 @@ class AuthWeb:
                 request, "Choose a username different from your password.", 400
             )
         password_hash = await self.auth.hash(new) if new else None
-        token = self.auth.update_account(session, username, key, password_hash)
+        token = await asyncio.to_thread(
+            self.auth.update_account, session, username, key, password_hash
+        )
         if token is None:
             return self._password_page(
                 request, "Could not save the account. Check the username and sign in again.", 409
@@ -277,8 +298,8 @@ class AuthWeb:
         _cookie(response, request, "session", token)
         return response
 
-    def logout(self, request: Request) -> Response:
-        self.auth.logout(self._session(request))
+    async def logout(self, request: Request) -> Response:
+        await asyncio.to_thread(self.auth.logout, self._session(request))
         response = RedirectResponse("/login", status_code=303)
         _cookie(response, request, "session", "", max_age=0)
         return response

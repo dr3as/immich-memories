@@ -298,10 +298,14 @@ def test_lifespan_runs_connection_check_without_blocking(
             async with ImmichClient(settings, transport=httpx.MockTransport(ping)) as client:
                 return await original_check(settings, client)
 
-        async def no_delay(seconds: float) -> None:
-            pass
+        original_sleep = asyncio.sleep
 
-        monkeypatch.setattr(asyncio, "sleep", no_delay)
+        async def no_retry_delay(seconds: float) -> None:
+            # Shorten only client retry delays, preserving the session sweeper.
+            if seconds > 15:
+                await original_sleep(seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", no_retry_delay)
         monkeypatch.setattr("app.main.check_connection", injected)
         app = create_app(_settings(tmp_path))
         async with asyncio.timeout(5), app.router.lifespan_context(app):
