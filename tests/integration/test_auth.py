@@ -171,7 +171,7 @@ def test_login_failures_match_and_unknown_user_verifies(
             unknown = await _login(client, "unknown", _CHANGED)
             assert wrong.status_code == unknown.status_code == 401
             assert wrong.text.replace(_csrf(wrong), "") == unknown.text.replace(_csrf(unknown), "")
-            assert _CHANGED not in wrong.text + unknown.text
+            assert _CHANGED not in caplog.text + wrong.text + unknown.text
             assert len(verified) == 2 and verified[0] != verified[1]
             assert all(value.startswith("$argon2id$") for value in verified)
             assert all(value not in caplog.text + wrong.text + unknown.text for value in verified)
@@ -383,6 +383,31 @@ def test_csrf_validation_for_all_mutating_routes(tmp_path: Path, path: str) -> N
                 )
                 assert logout.status_code == 303
                 assert (await client.get("/account/password")).status_code == 401
+
+    asyncio.run(run())
+
+
+def test_review_and_export_posts_require_csrf(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def run() -> None:
+        async with _running(app) as client:
+            assert (await _login(client)).status_code == 303
+            assert (await _change(client, _INITIAL, _CHANGED)).status_code == 303
+            page = await client.get("/account/password")
+            headers = _browser(page)
+            for method, template in sorted(_REVIEW):
+                if method != "POST":
+                    continue
+                path = (
+                    template.replace("{asset_id}", str(UUID(int=1)))
+                    .replace("{job_id}", str(UUID(int=2)))
+                    .replace("{profile_id}", "1")
+                )
+                for data in ({}, {"csrf_token": "incorrect"}):
+                    response = await client.post(path, headers=headers, data=data)
+                    assert response.status_code == 403, path
+                    assert not response.content
 
     asyncio.run(run())
 
@@ -1458,7 +1483,9 @@ class _GalleryServer:
             )
         if path == "/api/search/metadata":
             if self.search_status != 200:
-                return httpx.Response(self.search_status, content=b"private upstream detail")
+                return httpx.Response(
+                    self.search_status, content=b"private upstream detail synthetic-key"
+                )
             self.searches.append(json.loads(request.content))
             return httpx.Response(
                 200, json={"assets": {"items": self.assets, "nextCursor": None, "nextPage": None}}
@@ -1678,7 +1705,7 @@ def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
 
 
 def test_search_html_errors_and_result_cap_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     app, server = _gallery_app(tmp_path, monkeypatch, discovery_max_results=1)
 
@@ -1696,6 +1723,7 @@ def test_search_html_errors_and_result_cap_message(
             unavailable = await _search_gallery(user)
             _gallery_html(unavailable, 502)
             assert "private upstream detail" not in unavailable.text
+            assert "synthetic-key" not in caplog.text + unavailable.text
             server.people.clock += 60
             server.people.account = UUID(int=77, version=4)
             _gallery_html(await _search_gallery(user), 503)
@@ -1963,7 +1991,6 @@ def test_export_zip_progress_and_owner_scope(
             assert queued.status_code == 303
             url = queued.headers["location"]
             _gallery_html(await other.get(url), 404)
-            _gallery_html(await other.get(url + "/download"), 404)
             async with asyncio.timeout(10):
                 while True:
                     job = await owner.get(url)
@@ -1979,6 +2006,11 @@ def test_export_zip_progress_and_owner_scope(
             assert "2 of 2 processed" in job.text and "0 photos failed" in job.text
             download = await owner.get(url + "/download")
             assert download.status_code == 200
+            _gallery_html(await other.get(url + "/download"), 404)
+            for invalid_id, expected in (("invalid", 422), ("%2e%2e%2fsynthetic", 404)):
+                invalid = await owner.get(f"/exports/{invalid_id}/download")
+                assert invalid.status_code == expected
+                assert invalid.headers["content-type"] != "application/zip"
             assert (
                 download.headers["content-disposition"]
                 == 'attachment; filename="immich-memories.zip"'
