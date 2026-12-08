@@ -7,14 +7,21 @@ from itertools import batched
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import RowMapping, select, union_all
+from sqlalchemy import Integer, RowMapping, func, select, union_all
 from sqlalchemy.engine import Connection, Engine
 
 from app.database.schema import exclusions, review_items, review_runs
-from app.services.discovery import DiscoveryQuery, DiscoveryResult, DiscoveryStopReason
+from app.services.discovery import (
+    DiscoveryQuery,
+    DiscoveryResult,
+    DiscoveryStopReason,
+    moment_keepers,
+)
 
 _RUN_LIFETIME = timedelta(hours=24)
-PAGE_SIZE = 60
+PAGE_SIZES = (60, 120, 240)
+PageSize = Literal[60, 120, 240]
+DEFAULT_PAGE_SIZE: PageSize = 120
 ReviewSort = Literal["newest", "oldest", "random"]
 ReviewFilter = Literal["all", "selected", "deselected"]
 
@@ -24,6 +31,8 @@ class View:
     sort: ReviewSort = "newest"
     filter: ReviewFilter = "all"
     page: int = 1
+    per_page: PageSize = DEFAULT_PAGE_SIZE
+    year: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +53,17 @@ class ReviewItem:
     selected: bool
 
 
+class ReviewYearError(ValueError):
+    """The selected year is absent from the current user's review run."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewYear:
+    year: int
+    selected: int
+    total: int
+
+
 @dataclass(frozen=True, slots=True)
 class ReviewPage:
     run: ReviewRun
@@ -52,6 +72,7 @@ class ReviewPage:
     selected: int
     filtered: int
     pages: int
+    years: tuple[ReviewYear, ...]
 
 
 def _cutoff() -> datetime:
@@ -92,6 +113,7 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
             )
         }
         items = [item for item in result.items if item.id not in blocked]
+        keepers = moment_keepers(items, query.moment_minutes)
         if items:
             db.execute(
                 review_items.insert(),
@@ -100,6 +122,7 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
                         "run_id": run_id,
                         "asset_id": item.id,
                         "position": position,
+                        "selected": item.id in keepers,
                         "local_date_time": item.local_date_time.replace(tzinfo=None),
                         "year": item.year,
                         "width": item.width,
@@ -124,29 +147,55 @@ def _active_run(db: Connection, user_id: int) -> ReviewRun | None:
     return ReviewRun(row.id, row.random_seed, row.stop_reason) if row else None
 
 
+def _year_counts(db: Connection, run: ReviewRun) -> tuple[ReviewYear, ...]:
+    year = review_items.c.year
+    rows = db.execute(
+        select(year, func.sum(review_items.c.selected.cast(Integer)), func.count())
+        .where(review_items.c.run_id == run.id)
+        .group_by(year)
+        .order_by(year)
+    )
+    return tuple(ReviewYear(value, selected, total) for value, selected, total in rows)
+
+
+def _require_year(db: Connection, run: ReviewRun, year: int | None) -> None:
+    if (
+        year is not None
+        and db.scalar(
+            select(review_items.c.year)
+            .where(review_items.c.run_id == run.id, review_items.c.year == year)
+            .limit(1)
+        )
+        is None
+    ):
+        raise ReviewYearError
+
+
 def _ordered(
     db: Connection, run: ReviewRun, view: View, *, anchor: UUID | None = None
-) -> tuple[list[UUID], int, int]:
-    latest = view.sort == "newest"
+) -> list[UUID]:
     date = review_items.c.local_date_time
-    rows = list(
-        db.execute(
-            select(review_items.c.asset_id, review_items.c.selected)
-            .where(review_items.c.run_id == run.id)
-            .order_by(date.desc() if latest else date, review_items.c.position)
-        ).mappings()
+    query = (
+        select(review_items.c.asset_id)
+        .where(review_items.c.run_id == run.id)
+        .order_by(date.desc() if view.sort == "newest" else date, review_items.c.position)
     )
-    total = len(rows)
-    selected = sum(row.selected for row in rows)
+    if view.year is not None:
+        query = query.where(review_items.c.year == view.year)
     if view.filter != "all":
-        rows = [
-            row
-            for row in rows
-            if row.asset_id == anchor or row.selected == (view.filter == "selected")
-        ]
+        matches = review_items.c.selected == (view.filter == "selected")
+        query = query.where(
+            matches if anchor is None else matches | (review_items.c.asset_id == anchor)
+        )
+    ids = list(db.scalars(query))
     if view.sort == "random":
-        rows.sort(key=lambda row: sha256(run.seed.bytes + row.asset_id.bytes).digest())
-    return [row.asset_id for row in rows], total, selected
+        ids.sort(key=lambda asset_id: sha256(run.seed.bytes + asset_id.bytes).digest())
+    return ids
+
+
+def _page_ids(ids: list[UUID], view: View) -> list[UUID]:
+    start = (view.page - 1) * view.per_page
+    return ids[start : start + view.per_page]
 
 
 def _item(row: RowMapping) -> ReviewItem:
@@ -180,16 +229,18 @@ def review_page(engine: Engine, user_id: int, view: View) -> ReviewPage | None:
         run = _active_run(db, user_id)
         if run is None:
             return None
-        ids, total, selected = _ordered(db, run, view)
-        start = (view.page - 1) * PAGE_SIZE
-        items = _items(db, run.id, ids[start : start + PAGE_SIZE])
+        years = _year_counts(db, run)
+        if view.year is not None and all(entry.year != view.year for entry in years):
+            raise ReviewYearError
+        ids = _ordered(db, run, view)
         return ReviewPage(
             run,
-            items,
-            total,
-            selected,
+            _items(db, run.id, _page_ids(ids, view)),
+            sum(entry.total for entry in years),
+            sum(entry.selected for entry in years),
             len(ids),
-            max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE),
+            max(1, (len(ids) + view.per_page - 1) // view.per_page),
+            years,
         )
 
 
@@ -201,7 +252,8 @@ def review_preview(
         run = _active_run(db, user_id)
         if run is None:
             return None
-        ids, _, _ = _ordered(db, run, view, anchor=asset_id)
+        _require_year(db, run, view.year)
+        ids = _ordered(db, run, view, anchor=asset_id)
         if asset_id not in ids:
             return None
         index = ids.index(asset_id)
@@ -240,12 +292,16 @@ def update_selection(
     action: SelectionAction,
     visible: tuple[UUID, ...],
     checked: frozenset[UUID],
+    target_year: int | None = None,
 ) -> SelectionStatus:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
         run = _active_run(db, user_id)
         if run is None or run.id != run_id:
             return "missing"
+        _require_year(db, run, view.year)
+        if target_year != view.year:
+            _require_year(db, run, target_year)
         items = review_items.update().where(review_items.c.run_id == run.id)
         if action == "shuffle":
             db.execute(
@@ -254,9 +310,7 @@ def update_selection(
         elif action in ("select_all", "deselect_all"):
             db.execute(items.values(selected=action == "select_all"))
         else:
-            ids, _, _ = _ordered(db, run, view)
-            start = (view.page - 1) * PAGE_SIZE
-            expected = tuple(ids[start : start + PAGE_SIZE])
+            expected = tuple(_page_ids(_ordered(db, run, view), view))
             if visible != expected or not checked.issubset(expected):
                 return "stale"
             if visible:
@@ -267,19 +321,25 @@ def update_selection(
 
 
 def update_preview_selection(
-    engine: Engine, user_id: int, run_id: UUID, asset_id: UUID, selected: bool
+    engine: Engine,
+    user_id: int,
+    run_id: UUID,
+    asset_id: UUID,
+    selected: bool,
+    year: int | None = None,
 ) -> bool:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
         run = _active_run(db, user_id)
         if run is None or run.id != run_id:
             return False
+        _require_year(db, run, year)
+        items = review_items.update().where(
+            review_items.c.run_id == run.id, review_items.c.asset_id == asset_id
+        )
+        if year is not None:
+            items = items.where(review_items.c.year == year)
         return (
-            db.scalar(
-                review_items.update()
-                .where(review_items.c.run_id == run.id, review_items.c.asset_id == asset_id)
-                .values(selected=selected)
-                .returning(review_items.c.asset_id)
-            )
+            db.scalar(items.values(selected=selected).returning(review_items.c.asset_id))
             is not None
         )

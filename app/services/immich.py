@@ -204,6 +204,7 @@ class Asset(_Response):
     file_created_at: AwareDatetime = Field(alias="fileCreatedAt")
     checksum: str = Field(repr=False)
     is_edited: bool = Field(alias="isEdited")
+    is_favorite: bool = Field(default=False, alias="isFavorite")
     owner_id: UUID = Field(alias="ownerId")
     width: NonNegativeInt | None
     height: NonNegativeInt | None

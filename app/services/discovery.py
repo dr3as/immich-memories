@@ -40,6 +40,8 @@ class DiscoveryRangeError(ValueError):
 
 Year = Annotated[int, Field(ge=_MIN_YEAR, le=9999)]
 Month = Annotated[int, Field(ge=1, le=12)]
+MomentMinutes = Literal[0, 1, 5, 15]
+MOMENT_CHOICES = ("0", "1", "5", "15")
 
 
 class DiscoveryQuery(BaseModel):
@@ -51,6 +53,7 @@ class DiscoveryQuery(BaseModel):
     start_year: Year | None = None
     end_year: Year | None = None
     exclude_current_year: bool = True
+    moment_minutes: MomentMinutes = 5
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +76,7 @@ class DiscoveryItem:
     width: int | None
     height: int | None
     thumbhash: str | None
+    is_favorite: bool = False
 
 
 DiscoveryStopReason = Literal["complete", "result_cap", "scan_cap", "page_cap"]
@@ -161,11 +165,38 @@ def _item(asset: Asset) -> DiscoveryItem:
         width=asset.width,
         height=asset.height,
         thumbhash=asset.thumbhash,
+        is_favorite=asset.is_favorite,
     )
 
 
 def _wall_time(value: datetime) -> datetime:
     return value.replace(tzinfo=None)
+
+
+def moment_keepers(items: list[DiscoveryItem], minutes: MomentMinutes) -> set[UUID]:
+    """Pick one photo per chain of captures with gaps at most the chosen interval."""
+    if not minutes:
+        return {item.id for item in items}
+
+    def quality(item: DiscoveryItem) -> tuple[bool, bool, int]:
+        return item.is_favorite, item.is_edited, (item.width or 0) * (item.height or 0)
+
+    keepers: set[UUID] = set()
+    gap = timedelta(minutes=minutes)
+    previous: datetime | None = None
+    keeper: DiscoveryItem | None = None
+    for item in sorted(items, key=lambda item: (_wall_time(item.local_date_time), item.id)):
+        date = _wall_time(item.local_date_time)
+        if previous is None or date - previous > gap:
+            if keeper is not None:
+                keepers.add(keeper.id)
+            keeper = item
+        elif keeper is not None and quality(item) > quality(keeper):
+            keeper = item
+        previous = date
+    if keeper is not None:
+        keepers.add(keeper.id)
+    return keepers
 
 
 async def discover_month(
@@ -205,6 +236,8 @@ async def discover_month(
     latest = _wall_time(now.astimezone(UTC) + _WINDOW)
     kept: list[DiscoveryItem] = []
     seen: set[UUID] = set()
+    stacks: set[UUID] = set()
+    duplicate_groups: set[UUID] = set()
     duplicates = unexpected = unusable = outside = excluded = scanned = pages = 0
     stop_reason: DiscoveryStopReason = "complete"
     async for page in client.iter_search_pages(search_filter, size=_PAGE_SIZE, newest_first=True):
@@ -236,10 +269,19 @@ async def discover_month(
             for asset in candidates:
                 if asset.id in blocked:
                     excluded += 1
-                elif len(kept) < result_cap:
-                    kept.append(_item(asset))
-                else:
+                    continue
+                stack_id = asset.stack.id if asset.stack else None
+                if stack_id in stacks or asset.duplicate_id in duplicate_groups:
+                    duplicates += 1
+                    continue
+                if len(kept) == result_cap:
                     stop_reason = "result_cap"
+                    continue
+                kept.append(_item(asset))
+                if stack_id is not None:
+                    stacks.add(stack_id)
+                if asset.duplicate_id is not None:
+                    duplicate_groups.add(asset.duplicate_id)
 
         more = page.next_cursor is not None
         if more and len(kept) >= result_cap:

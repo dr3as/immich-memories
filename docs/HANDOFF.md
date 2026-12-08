@@ -49,3 +49,18 @@ imaging dependencies. Then verify HEIC export and the Compose quick start.
 Ready for review. This batch changed exclusions, imaging, profiles and
 settings, migration r0005, the job lifecycle, review and export templates,
 tests, Compose settings and documentation.
+
+## Burst reduction and gallery navigation (Refs #16)
+
+This branch changes the discovery result and review view interfaces in
+`app/services/discovery.py`, `app/services/immich.py` and `app/services/review.py`.
+
+Discovery keeps one result per Immich stack or duplicate group. Adjacent
+captures within the chosen interval form a moment. It defaults to five
+minutes, and the other photos in each moment stay in the review as deselected.
+Existing review rows store these selections and capture years. There is no
+migration or change to the Immich operation allowlist.
+
+The gallery defaults to 120 photos per page and saves the current page before
+applying view changes or navigating by year. Perceptual hashing is deferred
+and #16 stays open.

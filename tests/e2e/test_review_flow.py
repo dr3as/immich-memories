@@ -89,11 +89,12 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     # that runs in any calendar month, without changing the server clock.
     expect(month).to_have_value(str(datetime.now(UTC).month))
     month.select_option(label="December")
+    page.get_by_label("Group moments").select_option(label="Off")
     expect(month).to_have_value("12")
     page.get_by_role("button", name="Search", exact=True).click()
     expect(page).to_have_url(f"{gallery_url}/review")
     expect(page.get_by_text("130 of 130 selected", exact=False)).to_be_visible()
-    expect(page.get_by_text("Page 1 of 3", exact=True)).to_be_visible()
+    expect(page.get_by_text("Page 1 of 2", exact=True)).to_be_visible()
     images = page.locator(".review-grid img")
     images.nth(2).scroll_into_view_if_needed()
     page.wait_for_function(
@@ -105,9 +106,9 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
 
     page.get_by_role("checkbox", name="Select photo 1", exact=True).uncheck()
     page.get_by_role("button", name="Next page").click()
-    expect(page.get_by_text("Page 2 of 3", exact=True)).to_be_visible()
+    expect(page.get_by_text("Page 2 of 2", exact=True)).to_be_visible()
     page.get_by_role("button", name="Previous page").click()
-    expect(page.get_by_text("Page 1 of 3", exact=True)).to_be_visible()
+    expect(page.get_by_text("Page 1 of 2", exact=True)).to_be_visible()
     expect(page.get_by_text("129 of 130 selected", exact=False)).to_be_visible()
     expect(page.get_by_role("checkbox", name="Select photo 1", exact=True)).not_to_be_checked()
     page.get_by_role("checkbox", name="Select photo 2", exact=True).uncheck()
@@ -119,13 +120,13 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     page.get_by_label("Filter").select_option("all")
     page.get_by_role("button", name="Apply view").click()
     page.get_by_role("button", name="Next page").click()
-    expect(page.get_by_text("Page 2 of 3", exact=True)).to_be_visible()
+    expect(page.get_by_text("Page 2 of 2", exact=True)).to_be_visible()
     order = _grid_order(page)
-    assert len(order) == 60
+    assert len(order) == 10
     page.reload()
     assert _grid_order(page) == order
     page.get_by_role("button", name="Shuffle again").click()
-    expect(page.get_by_text("Page 2 of 3", exact=True)).to_be_visible()
+    expect(page.get_by_text("Page 2 of 2", exact=True)).to_be_visible()
     assert _grid_order(page) != order
 
     page.get_by_label("Filter").select_option("selected")

@@ -1479,6 +1479,7 @@ async def _search_gallery(client: httpx.AsyncClient, **overrides: str) -> httpx.
         headers=_browser(page),
         data={
             "month": "1",
+            "moment_minutes": "0",
             "start_year": "2024",
             "end_year": "2024",
             "exclude_current_year": "yes",
@@ -1524,8 +1525,8 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             await _login(other, "Fixture", _NEXT)
             search = await _search_gallery(user)
             assert search.status_code == 303 and search.headers["location"] == "/review"
-            page1 = await user.get("/review")
-            page2 = await user.get("/review?page=2")
+            page1 = await user.get("/review?per_page=60")
+            page2 = await user.get("/review?page=2&per_page=60")
             _gallery_html(page1)
             _gallery_html(page2)
             assert "63 of 63 selected" in page1.text and "Page 1 of 2" in page1.text
@@ -1534,7 +1535,7 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             ids1, ids2 = _ids(page1), _ids(page2)
             assert len(ids1) == 60 and len(ids2) == 3 and not set(ids1) & set(ids2)
             assert (await _selection(user, page1, "save", ids1[1:])).status_code == 303
-            assert "62 of 63 selected" in (await user.get("/review?page=2")).text
+            assert "62 of 63 selected" in (await user.get("/review?page=2&per_page=60")).text
             deselected = await user.get("/review?filter=deselected&sort=oldest")
             assert "1 shown by filter" in deselected.text and _ids(deselected) == ids1[:1]
             ordered = await user.get("/review?sort=oldest&filter=selected")
@@ -1568,11 +1569,11 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             _gallery_html(forge, 404)
             forward_forged = await _selection(user, page2, "save", [ids1[0]])
             _gallery_html(forward_forged, 409)
-            assert "62 of 63 selected" in (await user.get("/review")).text
+            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
             assert (await _selection(user, page2, "deselect_all")).status_code == 303
             assert "0 of 63 selected" in (await user.get("/review?filter=selected")).text
             assert (await _selection(user, page2, "select_all")).status_code == 303
-            assert "63 of 63 selected" in (await user.get("/review")).text
+            assert "63 of 63 selected" in (await user.get("/review?per_page=60")).text
             assert len(server.searches) == 1
             _gallery_html(await user.get("/review?sort=custom"), 422)
             assert (await user.post("/review/selection")).status_code == 403
@@ -1593,15 +1594,15 @@ def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
             assert (await _search_gallery(user)).status_code == 303
-            random1 = await user.get("/review?sort=random")
-            random2 = await user.get("/review?sort=random&page=2")
+            random1 = await user.get("/review?per_page=60&sort=random")
+            random2 = await user.get("/review?per_page=60&sort=random&page=2")
             original = _ids(random1) + _ids(random2)
             assert len(set(original)) == 63
-            assert _ids(await user.get("/review?sort=random")) == _ids(random1)
-            assert _ids(await user.get("/review?sort=random&page=2")) == _ids(random2)
+            assert _ids(await user.get("/review?per_page=60&sort=random")) == _ids(random1)
+            assert _ids(await user.get("/review?per_page=60&sort=random&page=2")) == _ids(random2)
             assert (await _selection(user, random1, "shuffle")).status_code == 303
-            shuffled = _ids(await user.get("/review?sort=random")) + _ids(
-                await user.get("/review?sort=random&page=2")
+            shuffled = _ids(await user.get("/review?per_page=60&sort=random")) + _ids(
+                await user.get("/review?per_page=60&sort=random&page=2")
             )
             assert shuffled != original and set(shuffled) == set(original)
             calls = list(server.calls)
@@ -1688,7 +1689,7 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
             assert (await _search_gallery(user)).status_code == 303
-            page = await user.get("/review")
+            page = await user.get("/review?per_page=60")
             assert 'name="goto_page" value="2">Next page</button>' in page.text
             assert "Save changes before opening a preview." in page.text
             ids = _ids(page)
@@ -1705,7 +1706,7 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
                 user, page, "apply_view", [], target_sort="wrong", target_filter="deselected"
             )
             _gallery_html(invalid, 422)
-            assert "62 of 63 selected" in (await user.get("/review")).text
+            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
             applied = await _selection(
                 user,
                 page,
@@ -1726,9 +1727,9 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
             assert updated.status_code == 303
             refused = await _selection(user, stale, "", [], goto_page="2")
             _gallery_html(refused, 409)
-            assert "62 of 63 selected" in (await user.get("/review")).text
+            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
 
-            page = await user.get("/review")
+            page = await user.get("/review?per_page=60")
             oversized = await _selection(
                 user, page, "save", [asset for asset in ids if asset != ids[1]], goto_page="10000"
             )
@@ -2003,3 +2004,106 @@ def test_export_restart_cleans_partial_and_marks_interrupted_job(
         assert not partial.exists()
     finally:
         engine.dispose()
+
+
+def test_review_moments_are_deselected_and_can_be_selected_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+    server.assets[2]["isFavorite"] = True
+    server.assets[1]["isEdited"] = True
+    server.assets[0]["width"] = 1000
+
+    async def run() -> None:
+        async with _running(app) as user:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            assert (await _search_gallery(user, moment_minutes="2")).status_code == 422
+            assert not server.searches
+            assert (await _search_gallery(user, moment_minutes="5")).status_code == 303
+            page = await user.get("/review")
+            assert len(_ids(page)) == 63
+            assert "1 of 63 selected" in page.text
+            favorite = str(server.assets[2]["id"])
+            another = str(server.assets[1]["id"])
+            assert _ids(await user.get("/review?filter=selected")) == [favorite]
+            assert (await _selection(user, page, "save", [favorite, another])).status_code == 303
+            assert set(_ids(await user.get("/review?filter=selected"))) == {favorite, another}
+            assert (await _search_gallery(user, moment_minutes="0")).status_code == 303
+            assert "63 of 63 selected" in (await user.get("/review")).text
+
+    asyncio.run(run())
+
+
+def test_review_year_and_page_size_navigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+    older = _gallery_asset(80)
+    older["localDateTime"] = older["fileCreatedAt"] = "2020-01-01T00:00:00Z"
+    server.assets.append(older)
+
+    async def run() -> None:
+        async with _running(app) as user:
+            await _login(user)
+            await _change(user, _INITIAL, _CHANGED)
+            assert (await _search_gallery(user, start_year="2020")).status_code == 303
+            page = await user.get("/review")
+            assert len(_ids(page)) == 64
+            assert "2020 (1/1)" in page.text and "2024 (63/63)" in page.text
+            assert 'value="120" selected' in page.text
+            assert (await user.get("/review?year=2021")).status_code == 422
+            assert (await user.get("/review?per_page=61")).status_code == 422
+
+            invalid = await _selection(user, page, "", goto_year="2021")
+            assert invalid.status_code == 422
+            invalid_size = await _selection(
+                user,
+                page,
+                "apply_view",
+                target_sort="newest",
+                target_filter="all",
+                target_per_page="61",
+            )
+            assert invalid_size.status_code == 422
+            target = await _selection(user, page, "", _ids(page)[1:], goto_year="2024")
+            year = await user.get(target.headers["location"])
+            assert year.url.params["year"] == "2024"
+            assert "2024 (62/63)" in year.text and len(_ids(year)) == 63
+            assert ">Previous year</button>" in year.text
+
+            resized = await _selection(
+                user,
+                year,
+                "apply_view",
+                _ids(year)[2:],
+                target_sort="oldest",
+                target_filter="selected",
+                target_per_page="60",
+            )
+            year_small = await user.get(resized.headers["location"])
+            assert year_small.url.params["year"] == "2024"
+            assert "2024 (61/63)" in year_small.text and len(_ids(year_small)) == 60
+            assert "Page 1 of 2" in year_small.text
+            first = _ids(year_small)
+            next_page = await _selection(user, year_small, "", first, goto_page="2")
+            last = await user.get(next_page.headers["location"])
+            assert len(_ids(last)) == 1 and _ids(last)[0] not in first
+
+            other_year = await user.get("/review?year=2020&filter=selected&per_page=60")
+            assert _ids(other_year) == [str(older["id"])]
+            assert ">Next year</button>" in other_year.text
+            wrong_year = await _selection(
+                user, last, "", goto_year="2020", run_id=_ids(last, "run_id")[0]
+            )
+            older_page = await user.get(wrong_year.headers["location"])
+            assert older_page.url.params["year"] == "2020"
+            assert "2024 (60/63)" in older_page.text
+            stale_page = httpx.Response(
+                200, text=last.text, request=httpx.Request("GET", older_page.url)
+            )
+            assert (await _selection(user, stale_page, "save")).status_code == 409
+            all_years = await _selection(user, older_page, "", _ids(older_page), goto_year="all")
+            assert "year" not in (await user.get(all_years.headers["location"])).url.params
+
+    asyncio.run(run())
