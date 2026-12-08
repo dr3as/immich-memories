@@ -2105,5 +2105,8 @@ def test_review_year_and_page_size_navigation(
             assert (await _selection(user, stale_page, "save")).status_code == 409
             all_years = await _selection(user, older_page, "", _ids(older_page), goto_year="all")
             assert "year" not in (await user.get(all_years.headers["location"])).url.params
+            year_only = await _selection(user, older_page, "deselect_all")
+            scoped = await user.get(year_only.headers["location"])
+            assert "2020 (0/1)" in scoped.text and "2024 (60/63)" in scoped.text
 
     asyncio.run(run())

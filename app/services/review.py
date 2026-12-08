@@ -308,6 +308,8 @@ def update_selection(
                 review_runs.update().where(review_runs.c.id == run.id).values(random_seed=uuid4())
             )
         elif action in ("select_all", "deselect_all"):
+            if view.year is not None:
+                items = items.where(review_items.c.year == view.year)
             db.execute(items.values(selected=action == "select_all"))
         else:
             expected = tuple(_page_ids(_ordered(db, run, view), view))
