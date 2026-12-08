@@ -34,6 +34,13 @@ Used the cached environment with `UV_NO_SYNC=1` and system Pillow 11.1.0 on
 five TestClient cases and the default-deselected Chromium test. The warning
 is the existing Starlette TestClient deprecation.
 
+## Security coverage (Refs #19)
+
+The threat model now points to existing checks and lists uncovered controls.
+The integration suite checks CSRF on review and export POST routes, validates
+download IDs and ownership once a ZIP exists, and checks credential redaction
+in application errors and logs. Cancellation coverage lives with #20.
+
 ## Open concerns
 
 - Claude Code owns `uv.lock` regeneration and native HEIC/HEIF verification.
