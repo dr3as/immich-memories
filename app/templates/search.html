@@ -21,6 +21,12 @@
   <label for="end-year">Last year</label>
   <input id="end-year" name="end_year" type="number" min="1900" max="9999" placeholder="Any" value="{{ end }}">
   <label><input type="checkbox" name="exclude_current_year" value="yes"{% if exclude %} checked{% endif %}> Exclude the current year</label>
+  <label for="moment-minutes">Group moments</label>
+  <select id="moment-minutes" name="moment_minutes">
+    {% for value in moment_choices %}
+      <option value="{{ value }}"{% if moments == value %} selected{% endif %}>{{ "Off" if value == "0" else value ~ " min" }}</option>
+    {% endfor %}
+  </select>
   <button type="submit"{% if not count %} disabled{% endif %}>Search</button>
 </form>
 {% endblock %}

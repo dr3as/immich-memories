@@ -1,20 +1,22 @@
 """Authenticated search, gallery, selection and scoped asset previews."""
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy.engine import Engine
 
 from app.config import Settings
 from app.core.auth_web import AuthWeb, form_text, read_form
 from app.core.people_web import Immich
 from app.services.discovery import (
+    MOMENT_CHOICES,
     DiscoveryQuery,
     DiscoveryRangeError,
     discover_month,
@@ -26,9 +28,12 @@ from app.services.immich import ImmichError, ImmichNotFoundError, ThumbnailSize
 from app.services.people import saved_person_ids
 from app.services.profiles import list_profiles
 from app.services.review import (
-    PAGE_SIZE,
+    DEFAULT_PAGE_SIZE,
+    PAGE_SIZES,
+    PageSize,
     ReviewFilter,
     ReviewSort,
+    ReviewYearError,
     SelectionAction,
     View,
     allows_thumbnail,
@@ -39,41 +44,69 @@ from app.services.review import (
     update_selection,
 )
 
-_MAX_PAGE = (10_000 + PAGE_SIZE - 1) // PAGE_SIZE
+_YEAR_ERROR = "Choose a year in this review run."
+
+
+def _max_page(size: PageSize) -> int:
+    return (10_000 + size - 1) // size
 
 
 class _ViewInput(BaseModel):
     sort: ReviewSort = "newest"
     filter: ReviewFilter = "all"
-    page: int = Field(default=1, ge=1, le=_MAX_PAGE)
+    page: int = Field(default=1, ge=1)
+    per_page: PageSize = DEFAULT_PAGE_SIZE
+    year: int | None = Field(default=None, ge=1900, le=9999)
+
+    @field_validator("per_page", mode="before")
+    @classmethod
+    def parse_per_page(cls, value: object) -> object:
+        for size in PAGE_SIZES:
+            if value == str(size):
+                return size
+        return value
+
+    @model_validator(mode="after")
+    def validate_page(self) -> Self:
+        if self.page > _max_page(self.per_page):
+            raise ValueError("Page exceeds the review limit.")
+        return self
 
 
 def _view(request: Request) -> View:
     values = _ViewInput.model_validate(dict(request.query_params))
-    return View(values.sort, values.filter, values.page)
+    return View(values.sort, values.filter, values.page, values.per_page, values.year)
 
 
-def _url(view: View, *, page: int | None = None, asset_id: UUID | None = None) -> str:
-    path = f"/review/items/{asset_id}" if asset_id is not None else "/review"
-    return (
-        path
-        + "?"
-        + urlencode(
-            {
-                "sort": view.sort,
-                "filter": view.filter,
-                "page": page if page is not None else view.page,
-            }
-        )
-    )
+def _url(view: View, *, asset_id: UUID | None = None, selection: bool = False) -> str:
+    path = "/review/selection" if selection else "/review"
+    if asset_id is not None:
+        path = f"/review/items/{asset_id}"
+    params = {
+        "sort": view.sort,
+        "filter": view.filter,
+        "page": view.page,
+        "per_page": view.per_page,
+    }
+    if view.year is not None:
+        params["year"] = view.year
+    return path + "?" + urlencode(params)
 
 
 class _SelectionInput(BaseModel):
     run_id: UUID
     action: SelectionAction | Literal["apply_view"]
     goto_page: int | None = Field(default=None, ge=1)
-    visible: tuple[UUID, ...] = Field(max_length=PAGE_SIZE)
-    checked: frozenset[UUID] = Field(max_length=PAGE_SIZE)
+    goto_year: int | Literal["all"] | None = None
+    per_page: PageSize
+    visible: tuple[UUID, ...]
+    checked: tuple[UUID, ...]
+
+    @model_validator(mode="after")
+    def validate_page_size(self) -> Self:
+        if max(len(self.visible), len(self.checked)) > self.per_page:
+            raise ValueError("Selection exceeds the page size.")
+        return self
 
 
 class _PreviewSelectionInput(BaseModel):
@@ -95,6 +128,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         start: str = "",
         end: str = "",
         exclude: bool = True,
+        moments: str = "5",
         error: str = "",
         status: int = 200,
     ) -> Response:
@@ -107,6 +141,8 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                 "start": start,
                 "end": end,
                 "exclude": exclude,
+                "moments": moments,
+                "moment_choices": MOMENT_CHOICES,
                 "error": error,
             },
             status=status,
@@ -125,6 +161,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         month = form_text(form, "month") or str(current_month())
         start, end = form_text(form, "start_year"), form_text(form, "end_year")
         exclude = form_text(form, "exclude_current_year") == "yes"
+        moments = form_text(form, "moment_minutes") if "moment_minutes" in form else "5"
 
         async def failed(error: str, status: int) -> Response:
             return await search_form(
@@ -134,10 +171,13 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                 start=start,
                 end=end,
                 exclude=exclude,
+                moments=moments,
                 error=error,
                 status=status,
             )
 
+        if moments not in MOMENT_CHOICES:
+            return await failed("Choose a valid moment interval.", 422)
         if not ids:
             return await failed("Choose at least one person before searching.", 422)
         try:
@@ -149,6 +189,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                     "start_year": start or None,
                     "end_year": end or None,
                     "exclude_current_year": exclude,
+                    "moment_minutes": int(moments),
                 }
             )
         except ValidationError:
@@ -176,13 +217,27 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         try:
             view = _view(request)
         except ValidationError:
-            return await review_error(request, "Choose a valid sort, filter and page.", 422)
-        page = await asyncio.to_thread(review_page, engine, web.session(request).account.id, view)
+            return await review_error(
+                request, "Choose a valid sort, filter, page size, page and year.", 422
+            )
+        try:
+            page = await asyncio.to_thread(
+                review_page, engine, web.session(request).account.id, view
+            )
+        except ReviewYearError:
+            return await review_error(request, _YEAR_ERROR, 422)
         if page is None:
             return await review_error(request, "Start a search to review photos.", 404)
         if view.page > page.pages:
-            return RedirectResponse(_url(view, page=page.pages), status_code=303)
+            return RedirectResponse(_url(replace(view, page=page.pages)), status_code=303)
         profiles = await asyncio.to_thread(list_profiles, engine, web.session(request).account.id)
+        years = [entry.year for entry in page.years]
+        previous_year = next(
+            (year for year in reversed(years) if view.year is not None and year < view.year), None
+        )
+        next_year = next(
+            (year for year in years if view.year is not None and year > view.year), None
+        )
         return await web.account_page(
             request,
             "review.html",
@@ -191,6 +246,9 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                 "profiles": profiles,
                 "view": view,
                 "url": _url,
+                "page_sizes": PAGE_SIZES,
+                "previous_year": previous_year,
+                "next_year": next_year,
                 "limit_message": discovery_stop_message(page.run.stop_reason, page.total),
             },
         )
@@ -200,10 +258,15 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         try:
             view = _view(request)
         except ValidationError:
-            return await review_error(request, "Choose a valid sort, filter and page.", 422)
-        result = await asyncio.to_thread(
-            review_preview, engine, web.session(request).account.id, asset_id, view
-        )
+            return await review_error(
+                request, "Choose a valid sort, filter, page size, page and year.", 422
+            )
+        try:
+            result = await asyncio.to_thread(
+                review_preview, engine, web.session(request).account.id, asset_id, view
+            )
+        except ReviewYearError:
+            return await review_error(request, _YEAR_ERROR, 422)
         if result is None:
             return await review_error(request, "This photo is unavailable.", 404)
         run, item, previous, following = result
@@ -224,13 +287,16 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
     async def selection(request: Request) -> Response:
         form = await read_form(request)
         goto = form_text(form, "goto_page")
+        goto_year = form_text(form, "goto_year")
         try:
             view = _view(request)
             payload = _SelectionInput.model_validate(
                 {
                     "run_id": form_text(form, "run_id"),
-                    "action": form_text(form, "action") or ("save" if goto else ""),
+                    "action": form_text(form, "action") or ("save" if goto or goto_year else ""),
                     "goto_page": goto or None,
+                    "goto_year": goto_year or None,
+                    "per_page": view.per_page,
                     "visible": form.getlist("visible_id"),
                     "checked": form.getlist("selected_id"),
                 }
@@ -242,24 +308,37 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                     {
                         "sort": form_text(form, "target_sort"),
                         "filter": form_text(form, "target_filter"),
+                        "per_page": form_text(form, "target_per_page")
+                        if "target_per_page" in form
+                        else view.per_page,
                     }
                 )
-                target = View(target_input.sort, target_input.filter, target_input.page)
+                target = View(
+                    target_input.sort, target_input.filter, 1, target_input.per_page, view.year
+                )
                 action = "save"
             elif action == "save" and payload.goto_page is not None:
-                target = View(view.sort, view.filter, min(payload.goto_page, _MAX_PAGE))
+                target = replace(view, page=min(payload.goto_page, _max_page(view.per_page)))
+            elif action == "save" and payload.goto_year is not None:
+                target = replace(
+                    view, page=1, year=None if payload.goto_year == "all" else payload.goto_year
+                )
         except ValidationError:
             return await review_error(request, "The selection form is invalid.", 422)
-        status = await asyncio.to_thread(
-            update_selection,
-            engine,
-            web.session(request).account.id,
-            payload.run_id,
-            view,
-            action,
-            payload.visible,
-            payload.checked,
-        )
+        try:
+            status = await asyncio.to_thread(
+                update_selection,
+                engine,
+                web.session(request).account.id,
+                payload.run_id,
+                view,
+                action,
+                payload.visible,
+                frozenset(payload.checked),
+                target.year,
+            )
+        except ReviewYearError:
+            return await review_error(request, _YEAR_ERROR, 422)
         if status == "missing":
             return await review_error(request, "This review run is unavailable.", 404)
         if status == "stale":
@@ -276,14 +355,18 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             )
         except ValidationError:
             return await review_error(request, "The selection form is invalid.", 422)
-        saved = await asyncio.to_thread(
-            update_preview_selection,
-            engine,
-            web.session(request).account.id,
-            payload.run_id,
-            asset_id,
-            payload.action == "select",
-        )
+        try:
+            saved = await asyncio.to_thread(
+                update_preview_selection,
+                engine,
+                web.session(request).account.id,
+                payload.run_id,
+                asset_id,
+                payload.action == "select",
+                view.year,
+            )
+        except ReviewYearError:
+            return await review_error(request, _YEAR_ERROR, 422)
         if not saved:
             return await review_error(request, "This photo is unavailable.", 404)
         return RedirectResponse(_url(view, asset_id=asset_id), status_code=303)

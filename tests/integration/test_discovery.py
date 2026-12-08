@@ -43,7 +43,7 @@ def _asset(number: int, date: str, **overrides: object) -> dict[str, object]:
         "height": 80,
         "duration": None,
         "thumbhash": None,
-        "duplicateId": str(_id(999)),
+        "duplicateId": None,
         "people": [{"id": str(_id(103)), "name": "Synthetic Person", "isHidden": False}],
     } | overrides
 
@@ -137,7 +137,7 @@ class Server:
 
 def test_search_shape_and_leap_year(engine: Engine) -> None:
     _save(engine)
-    server = Server([_asset(1, "2024-02-29T23:30:00+14:00")], [])
+    server = Server([_asset(1, "2024-02-29T23:30:00+14:00", duplicateId=str(_id(999)))], [])
     result = server.run(engine, _query(month=2, start_year=2023, end_year=2024))
     assert server.paths == [
         "/api/users/me",
@@ -359,3 +359,23 @@ def test_client_rejects_absent_capture_date_and_nested_or(engine: Engine) -> Non
     branch = {"takenAt": {"gte": "2025-03-01T00:00:00Z", "lt": "2025-04-01T00:00:00Z"}}
     with pytest.raises(ValidationError, match="extra_forbidden"):
         SearchFilter.model_validate({"or": [branch | {"or": [branch]}]})
+
+
+def test_search_collapses_stacks_and_duplicate_groups_across_pages(engine: Engine) -> None:
+    _save(engine)
+    stack = {"id": str(_id(301)), "assetCount": 2, "primaryAssetId": str(_id(1))}
+    group = str(_id(302))
+    server = Server(
+        [
+            _asset(1, "2024-02-05T10:00:00Z", stack=stack),
+            _asset(2, "2024-02-04T10:00:00Z", duplicateId=group),
+        ],
+        [
+            _asset(3, "2024-02-03T10:00:00Z", stack=stack),
+            _asset(4, "2024-02-02T10:00:00Z", duplicateId=group),
+            _asset(5, "2024-02-01T10:00:00Z"),
+        ],
+    )
+    result = server.run(engine, _query(month=2))
+    assert [item.id for item in result.items] == [_id(1), _id(2), _id(5)]
+    assert result.duplicates == 2

@@ -6,9 +6,17 @@
   <p><a href="/search">New search</a></p>
   {% if limit_message %}<p role="status">{{ limit_message }}</p>{% endif %}
   <p>{{ "{:,}".format(page.selected) }} of {{ "{:,}".format(page.total) }} selected. {{ "{:,}".format(page.filtered) }} shown by filter.</p>
-  <form method="post" action="/review/selection?sort={{ view.sort }}&amp;filter={{ view.filter }}&amp;page={{ view.page }}">
+  <form method="post" action="{{ url(view, selection=true) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="run_id" value="{{ page.run.id }}">
+    {% if page.years %}
+    <nav class="review-controls" aria-label="Gallery years">
+      <button type="submit" name="goto_year" value="all"{% if view.year is none %} aria-current="true"{% endif %}>All years</button>
+      {% for entry in page.years %}
+        <button type="submit" name="goto_year" value="{{ entry.year }}"{% if view.year == entry.year %} aria-current="true"{% endif %}>{{ entry.year }} ({{ entry.selected }}/{{ entry.total }})</button>
+      {% endfor %}
+    </nav>
+    {% endif %}
     <div class="review-controls">
     <label for="sort">Sort</label>
     <select id="sort" name="target_sort">
@@ -20,6 +28,12 @@
     <select id="filter" name="target_filter">
       {% for value, label in (("all", "All"), ("selected", "Selected"), ("deselected", "Deselected")) %}
         <option value="{{ value }}"{% if view.filter == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+    <label for="per-page">Per page</label>
+    <select id="per-page" name="target_per_page">
+      {% for size in page_sizes %}
+        <option value="{{ size }}"{% if view.per_page == size %} selected{% endif %}>{{ size }}</option>
       {% endfor %}
     </select>
     <button type="submit" name="action" value="apply_view">Apply view</button>
@@ -55,17 +69,17 @@
     {% else %}
     <p>No photos matched this search.</p>
     {% endif %}
-    {% if page.pages > 1 %}
+    {% if page.pages > 1 or previous_year or next_year %}
     <nav class="review-controls" aria-label="Gallery pages">
+      {% if previous_year %}<button type="submit" name="goto_year" value="{{ previous_year }}">Previous year</button>{% endif %}
       {% if view.page > 1 %}
-        {% if page.items %}<button type="submit" name="goto_page" value="{{ view.page - 1 }}">Previous page</button>
-        {% else %}<a rel="prev" href="{{ url(view, page=view.page - 1) }}">Previous page</a>{% endif %}
+        <button type="submit" name="goto_page" value="{{ view.page - 1 }}">Previous page</button>
       {% endif %}
       <span>Page {{ view.page }} of {{ page.pages }}</span>
       {% if view.page < page.pages %}
-        {% if page.items %}<button type="submit" name="goto_page" value="{{ view.page + 1 }}">Next page</button>
-        {% else %}<a rel="next" href="{{ url(view, page=view.page + 1) }}">Next page</a>{% endif %}
+        <button type="submit" name="goto_page" value="{{ view.page + 1 }}">Next page</button>
       {% endif %}
+      {% if next_year %}<button type="submit" name="goto_year" value="{{ next_year }}">Next year</button>{% endif %}
     </nav>
     {% endif %}
   </form>
