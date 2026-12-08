@@ -2086,7 +2086,7 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_lifespan_sweeps_expired_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("app.main._EXPORT_CLEANUP_INTERVAL", 0.01)
+    monkeypatch.setattr("app.main._CLEANUP_INTERVAL", 0.01)
     app = _app(tmp_path)
     engine = create_database_engine(tmp_path)
     job_id = UUID(int=20)

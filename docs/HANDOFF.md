@@ -76,4 +76,4 @@ and #16 stays open.
 The export progress page lets owners cancel queued or running jobs. The
 worker checks the persisted status between images. Cancellation removes both
 archive paths and uses the existing cancelled status. Exports retain their
-24-hour expiry and are swept hourly during lifespan and before queueing a job.
+24-hour expiry and are swept every 30 minutes with the other expired data and before queueing a job.
