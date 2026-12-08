@@ -44,9 +44,9 @@ def username_key(username: str) -> str | None:
 
 
 _PASSWORD_IDENTITY_ERROR = (
-    "The new password must differ from the default password and your username."  # noqa: S105 - validation message
+    "The new password must differ from the default password and your username."  # noqa: S105  # nosec B105
 )
-PASSWORD_CONFIRM_ERROR = "The new passwords do not match."  # noqa: S105 - validation message
+PASSWORD_CONFIRM_ERROR = "The new passwords do not match."  # noqa: S105  # nosec B105
 
 
 def password_error(
