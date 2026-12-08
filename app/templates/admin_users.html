@@ -10,6 +10,8 @@
   <input id="username" name="username" maxlength="128" required>
   <label for="initial-password">Temporary password</label>
   <input id="initial-password" name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
+  <label for="confirm-initial-password">Confirm new password</label>
+  <input id="confirm-initial-password" name="confirm_password" type="password" maxlength="1024" autocomplete="new-password" required>
   <label for="new-role">Role</label>
   <select id="new-role" name="role"><option value="user">User</option><option value="admin">Administrator</option></select>
   <button type="submit">Create user</button>
@@ -34,6 +36,8 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label for="password-{{ user.id }}">Temporary password for {{ user.username }}</label>
     <input id="password-{{ user.id }}" name="password" type="password" minlength="12" maxlength="1024" autocomplete="new-password" required>
+  <label for="confirm-password-{{ user.id }}">Confirm new password for {{ user.username }}</label>
+  <input id="confirm-password-{{ user.id }}" name="confirm_password" type="password" maxlength="1024" autocomplete="new-password" required>
     <button type="submit">Reset password</button>
   </form>
   <p><a href="/admin/users/{{ user.id }}/delete">Delete {{ user.username }}</a></p>

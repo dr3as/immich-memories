@@ -43,12 +43,29 @@ def username_key(username: str) -> str | None:
     return key if key.strip() else None
 
 
+_PASSWORD_IDENTITY_ERROR = (
+    "The new password must differ from the default password and your username."  # noqa: S105 - validation message
+)
+PASSWORD_CONFIRM_ERROR = "The new passwords do not match."  # noqa: S105 - validation message
+
+
+def password_error(
+    password: str, username: str, current: str, *, previous_username: str | None = None
+) -> str | None:
+    normalized = normalize_username(password)
+    if normalized in {_BOOTSTRAP_ACCOUNT, normalize_username(username)} or (
+        previous_username is not None and normalized == normalize_username(previous_username)
+    ):
+        return _PASSWORD_IDENTITY_ERROR
+    if not 12 <= len(password) <= PASSWORD_MAX:
+        return "The new password must be 12 to 1024 characters."
+    if hmac.compare_digest(password.encode(), current.encode()):
+        return "The new password must differ from the current password."
+    return None
+
+
 def password_policy(password: str, username: str, current: str) -> bool:
-    return (
-        12 <= len(password) <= PASSWORD_MAX
-        and normalize_username(password) not in {_BOOTSTRAP_ACCOUNT, normalize_username(username)}
-        and not hmac.compare_digest(password.encode(), current.encode())
-    )
+    return password_error(password, username, current) is None
 
 
 def valid_token(value: str | None) -> bool:

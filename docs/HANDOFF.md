@@ -14,6 +14,11 @@ No secrets or private user information.
 - The README quick start covers the initial loopback sign-in, including the
   Compose bridge address caveat in CONFIGURATION.md.
 
+## Password form follow-up (#41)
+
+Account password changes and administrator temporary passwords now require
+confirmation. Restricted sessions explain which current password to enter.
+
 ## Tests executed (Codex sandbox, Python 3.13.5)
 
 - `timeout 75s bash -c 'uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest && uv run bandit -r app'`

@@ -121,7 +121,12 @@ async def _change(
     csrf = _csrf(page)
     return await client.post(
         "/account/password",
-        data={"username": username, "current_password": current, "new_password": new},
+        data={
+            "username": username,
+            "current_password": current,
+            "new_password": new,
+            "confirm_password": new,
+        },
         headers={**_browser(page), "X-CSRF-Token": csrf},
     )
 
@@ -588,6 +593,7 @@ def test_browser_form_flow_uses_same_origin_referrers(tmp_path: Path) -> None:
                 username=_INITIAL,
                 current_password=_INITIAL,
                 new_password=_CHANGED,
+                confirm_password=_CHANGED,
             )
             assert changed.headers["Location"] == "/"
             home = await client.get("/")
@@ -692,8 +698,19 @@ def test_admin_browser_flows(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
                 "An administrator still uses the default password"
                 not in (await second.get("/login")).text
             )
-            created = await _admin_post(
+            mismatch = await _admin_post(
                 admin, page, "/admin/users", username="Member", role="user", password=_NEXT
+            )
+            assert mismatch.status_code == 400
+            assert "The new passwords do not match." in mismatch.text
+            created = await _admin_post(
+                admin,
+                page,
+                "/admin/users",
+                username="Member",
+                role="user",
+                password=_NEXT,
+                confirm_password=_NEXT,
             )
             assert created.status_code == 303
             assert _NEXT not in created.text
@@ -713,7 +730,12 @@ def test_admin_browser_flows(tmp_path: Path, caplog: pytest.LogCaptureFixture) -
             old_session = second.cookies[_COOKIE]
             assert (await _admin_post(admin, page, path + "/role", role="admin")).status_code == 303
             assert (await second.get("/admin")).status_code == 200
-            reset = await _admin_post(admin, page, path + "/password", password=_NEXT)
+            mismatch = await _admin_post(admin, page, path + "/password", password=_NEXT)
+            assert mismatch.status_code == 400
+            assert "The new passwords do not match." in mismatch.text
+            reset = await _admin_post(
+                admin, page, path + "/password", password=_NEXT, confirm_password=_NEXT
+            )
             assert reset.status_code == 303
             assert (await second.get("/")).status_code == 401
             assert (await _login(second, "Member", _NEXT)).headers[
@@ -780,7 +802,13 @@ def test_last_admin_and_self_delete(tmp_path: Path) -> None:
             assert deletion.status_code == 409
             assert "last administrator" in demotion.text and "last administrator" in deletion.text
             added = await _admin_post(
-                client, page, "/admin/users", username="Replacement", role="admin", password=_NEXT
+                client,
+                page,
+                "/admin/users",
+                username="Replacement",
+                role="admin",
+                password=_NEXT,
+                confirm_password=_NEXT,
             )
             assert added.status_code == 303
             deletion = await _admin_post(client, confirm, "/admin/users/1/delete", confirmed="yes")
@@ -809,6 +837,7 @@ def test_two_concurrent_admin_removals_leave_one(tmp_path: Path, operation: str)
                 username="Replacement",
                 role="admin",
                 password=_NEXT,
+                confirm_password=_NEXT,
             )
             assert response.status_code == 303
             await _login(second, "Replacement", _NEXT)

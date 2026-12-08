@@ -17,7 +17,15 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from starlette.datastructures import FormData
 
-from app.core.auth import PASSWORD_MAX, Auth, Session, password_policy, username_key, valid_token
+from app.core.auth import (
+    PASSWORD_CONFIRM_ERROR,
+    PASSWORD_MAX,
+    Auth,
+    Session,
+    password_error,
+    username_key,
+    valid_token,
+)
 from app.database.schema import normalize_username
 
 _APP = Path(__file__).parents[1]
@@ -290,17 +298,13 @@ class AuthWeb:
         new = form_text(form, "new_password")
         if key is None:
             return await self._password_page(request, "Enter a valid username.", 400)
-        if (session.restricted or new) and not password_policy(new, username, current):
-            return await self._password_page(
-                request,
-                "Choose a different password of 12 to 1024 characters. "
-                "Avoid the default password and your username.",
-                400,
-            )
-        if new and normalize_username(new) == normalize_username(account.username):
-            return await self._password_page(
-                request, "Choose a password different from your username.", 400
-            )
+        confirmation = form_text(form, "confirm_password")
+        if new != confirmation:
+            return await self._password_page(request, PASSWORD_CONFIRM_ERROR, 400)
+        if session.restricted or new:
+            error = password_error(new, username, current, previous_username=account.username)
+            if error:
+                return await self._password_page(request, error, 400)
         client = request.client.host if request.client else ""
         account_key = normalize_username(account.username)
         window = self.auth.throttle.allow(client, account_key)
