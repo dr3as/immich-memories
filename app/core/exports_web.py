@@ -62,6 +62,12 @@ def exports_router(web: AuthWeb, manager: ExportManager) -> APIRouter:
             return await error(request, "Export not found.", 404)
         return await web.account_page(request, "export.html", {"job": job})
 
+    @router.post("/{job_id}/cancel")
+    async def cancel(request: Request, job_id: UUID) -> Response:
+        if not await asyncio.to_thread(manager.cancel, web.session(request).account.id, job_id):
+            return await error(request, "Export not found.", 404)
+        return RedirectResponse(f"/exports/{job_id}", status_code=303)
+
     @router.get("/{job_id}/download")
     async def download(request: Request, job_id: UUID) -> Response:
         stream = await asyncio.to_thread(

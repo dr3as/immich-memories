@@ -246,6 +246,7 @@ _REVIEW = {
     ("POST", "/exports"),
     ("GET", "/exports/{job_id}"),
     ("GET", "/exports/{job_id}/download"),
+    ("POST", "/exports/{job_id}/cancel"),
     ("GET", "/profiles"),
     ("POST", "/profiles"),
     ("POST", "/profiles/{profile_id}"),
@@ -1999,6 +2000,117 @@ def test_export_zip_progress_and_owner_scope(
             assert (await owner.get(url + "/download")).status_code == 404
             ExportManager(load_settings(data_dir=tmp_path), engine).cleanup()
             assert not list((tmp_path / "exports").iterdir())
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
+def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+    server.assets = server.assets[:2]
+    entered, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    downloads: list[UUID] = []
+
+    async def download(client: ImmichClient, asset_id: UUID, *, edited: bool) -> bytes:
+        downloads.append(asset_id)
+        task = asyncio.current_task()
+        assert task is not None
+        task.add_done_callback(lambda _: finished.set())
+        entered.set()
+        await release.wait()
+        return b"synthetic invalid image"
+
+    monkeypatch.setattr(ImmichClient, "download_original", download)
+
+    async def run() -> None:
+        async with asyncio.timeout(10), _running(app) as owner, _client(app) as other:
+            assert (await _login(owner)).status_code == 303
+            assert (await _change(owner, _INITIAL, _CHANGED)).status_code == 303
+            assert (await _login(other, "Fixture", _NEXT)).status_code == 303
+            assert (await _search_gallery(owner)).status_code == 303
+            gallery = await owner.get("/review")
+            queued = await owner.post(
+                "/exports",
+                headers=_browser(gallery),
+                data={
+                    "csrf_token": _csrf(gallery),
+                    "run_id": _ids(gallery, "run_id")[0],
+                    "profile_id": "default",
+                },
+            )
+            assert queued.status_code == 303
+            url = queued.headers["location"]
+            await entered.wait()
+            page = await owner.get(url)
+            assert f'action="{url}/cancel"' in page.text
+            assert "Running." in page.text
+            directory = tmp_path / "exports"
+            job_id = UUID(url.rsplit("/", 1)[-1])
+            assert (directory / f"{job_id}.part").is_file()
+            (directory / f"{job_id}.zip").write_bytes(b"synthetic archive")
+            theirs = await other.get("/account/password")
+            assert (
+                await other.post(
+                    url + "/cancel",
+                    headers=_browser(theirs),
+                    data={"csrf_token": _csrf(theirs)},
+                )
+            ).status_code == 404
+            for invalid_id, status in (("invalid", 422), ("%2e%2e%2fsynthetic", 404)):
+                invalid = await owner.post(
+                    f"/exports/{invalid_id}/cancel",
+                    headers=_browser(page),
+                    data={"csrf_token": _csrf(page)},
+                )
+                assert invalid.status_code == status
+            assert (await owner.post(url + "/cancel", headers=_browser(page))).status_code == 403
+            assert (directory / f"{job_id}.part").is_file()
+            cancelled = await owner.post(
+                url + "/cancel", headers=_browser(page), data={"csrf_token": _csrf(page)}
+            )
+            assert cancelled.status_code == 303
+            assert cancelled.headers["location"] == url
+            assert not list(directory.iterdir())
+            release.set()
+            await finished.wait()
+            assert len(downloads) == 1
+            page = await owner.get(url)
+            assert "Cancelled." in page.text and "Cancelled by user" in page.text
+            assert "Cancel export" not in page.text
+            assert (await owner.get(url + "/download")).status_code == 404
+            assert not list(directory.iterdir())
+
+    asyncio.run(run())
+
+
+def test_lifespan_sweeps_expired_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.main._CLEANUP_INTERVAL", 0.01)
+    app = _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    job_id = UUID(int=20)
+    archive = tmp_path / "exports" / f"{job_id}.zip"
+
+    async def run() -> None:
+        async with asyncio.timeout(5), _running(app):
+            with engine.begin() as db:
+                db.execute(
+                    export_jobs.insert().values(
+                        id=job_id,
+                        created_by=1,
+                        status="done",
+                        settings_snapshot={},
+                        expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                    )
+                )
+                archive.write_bytes(b"synthetic archive")
+            while True:
+                with engine.connect() as db:
+                    if db.scalar(sa.select(export_jobs.c.id)) is None:
+                        break
+                await asyncio.sleep(0.01)
+            assert not archive.exists()
 
     try:
         asyncio.run(run())

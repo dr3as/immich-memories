@@ -29,6 +29,8 @@ from app.services.review import clean_expired_reviews
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
+_CLEANUP_INTERVAL = 1800
+
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
     "Content-Security-Policy": (
@@ -98,7 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         async def clean_sessions() -> None:
             while True:
-                await asyncio.sleep(1800)
+                await asyncio.sleep(_CLEANUP_INTERVAL)
                 try:
                     await asyncio.to_thread(auth.clean_expired)
                     await asyncio.to_thread(clean_expired_reviews, engine)

@@ -10,6 +10,12 @@
 <p role="status">{{ job.status | capitalize }}. {{ job.processed }} of {{ job.total }} processed.</p>
 <p>{{ job.failed }} {{ 'photo' if job.failed == 1 else 'photos' }} failed.</p>
 {% if job.failure %}<p role="alert">{{ job.failure }}</p>{% endif %}
+{% if job.active %}
+<form method="post" action="/exports/{{ job.id }}/cancel">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Cancel export</button>
+</form>
+{% endif %}
 {% if job.downloadable %}
 <p><a href="/exports/{{ job.id }}/download">Download ZIP</a></p>
 <p>Exports expire after 24 hours.</p>

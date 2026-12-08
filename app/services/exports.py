@@ -34,7 +34,7 @@ class ExportRequestError(ValueError):
 
 
 class _StoppedError(Exception):
-    """The job was deleted or expired while it was running."""
+    """The job was cancelled, deleted or expired."""
 
 
 class _ByteLimitError(Exception):
@@ -155,6 +155,7 @@ class ExportManager:
         self, client: ImmichClient, user_id: int, run_id: UUID, profile_id: int | None
     ) -> UUID:
         async def enqueue() -> UUID:
+            await asyncio.to_thread(self.cleanup)
             plan = await asyncio.to_thread(_prepare, self.engine, user_id, run_id, profile_id)
             task = asyncio.create_task(self._run(client, plan))
             self._tasks.add(task)
@@ -230,6 +231,26 @@ class ExportManager:
                 )
             ).first()
         return ExportInfo(*row) if row is not None else None
+
+    def cancel(self, user_id: int, job_id: UUID) -> bool:
+        with self.engine.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            now = datetime.now(UTC)
+            owned = (
+                export_jobs.c.id == job_id,
+                export_jobs.c.created_by == user_id,
+                export_jobs.c.expires_at > now,
+            )
+            changed = db.scalar(
+                export_jobs.update()
+                .where(*owned, export_jobs.c.status.in_(_ACTIVE))
+                .values(status="cancelled", finished_at=now, failure="Cancelled by user")
+                .returning(export_jobs.c.id)
+            )
+            if changed is not None:
+                _remove_files(self.directory, job_id)
+                return True
+            return db.scalar(select(export_jobs.c.id).where(*owned)) is not None
 
     def open_download(self, user_id: int, job_id: UUID) -> BinaryIO | None:
         info = self.info(user_id, job_id)
@@ -321,8 +342,9 @@ class ExportManager:
     async def _run(self, client: ImmichClient, plan: _Plan) -> None:
         try:
             async with self._slots:
-                await require_immich_identity(client, self.engine)
                 with self._begin(plan.id) as stream:
+                    await require_immich_identity(client, self.engine)
+                    self._progress(plan.id, 0, 0)
                     await self._write(client, plan, stream)
                     if stream.tell() > self._limit:
                         raise _ByteLimitError
