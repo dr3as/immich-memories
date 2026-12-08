@@ -29,6 +29,8 @@ from app.services.review import clean_expired_reviews
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
+_EXPORT_CLEANUP_INTERVAL = 3600
+
 # Strict defaults; relaxed per route only when a concrete need is documented.
 SECURITY_HEADERS: dict[str, str] = {
     "Content-Security-Policy": (
@@ -102,11 +104,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     await asyncio.to_thread(auth.clean_expired)
                     await asyncio.to_thread(clean_expired_reviews, engine)
-                    await asyncio.to_thread(exports.cleanup)
                 except (SQLAlchemyError, OSError) as exc:
                     _logger.error("Periodic cleanup failed (%s)", type(exc).__name__)
 
-        tasks = (asyncio.create_task(run_check()), asyncio.create_task(clean_sessions()))
+        async def clean_exports() -> None:
+            while True:
+                await asyncio.sleep(_EXPORT_CLEANUP_INTERVAL)
+                try:
+                    await asyncio.to_thread(exports.cleanup)
+                except (SQLAlchemyError, OSError) as exc:
+                    _logger.error("Periodic export cleanup failed (%s)", type(exc).__name__)
+
+        tasks = (
+            asyncio.create_task(run_check()),
+            asyncio.create_task(clean_sessions()),
+            asyncio.create_task(clean_exports()),
+        )
         try:
             yield
         finally:

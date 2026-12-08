@@ -70,3 +70,10 @@ migration or change to the Immich operation allowlist.
 The gallery defaults to 120 photos per page and saves the current page before
 applying view changes or navigating by year. Perceptual hashing is deferred
 and #16 stays open.
+
+## Export cancellation and retention (Refs #20)
+
+The export progress page lets owners cancel queued or running jobs. The
+worker checks the persisted status between images. Cancellation removes both
+archive paths and uses the existing cancelled status. Exports retain their
+24-hour expiry and are swept hourly during lifespan and before queueing a job.
