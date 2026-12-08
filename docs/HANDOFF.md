@@ -55,8 +55,9 @@ tests, Compose settings and documentation.
 This branch changes the discovery result and review view interfaces in
 `app/services/discovery.py`, `app/services/immich.py` and `app/services/review.py`.
 
-Discovery keeps one result per Immich stack or duplicate group. Adjacent
-captures within the chosen interval form a moment. It defaults to five
+Discovery keeps one result per Immich stack or duplicate group. Captures
+within the chosen interval of a moment's first photo form that moment, so a
+steady series is split into fixed windows rather than one long chain. It defaults to five
 minutes, and the other photos in each moment stay in the review as deselected.
 Existing review rows store these selections and capture years. There is no
 migration or change to the Immich operation allowlist.

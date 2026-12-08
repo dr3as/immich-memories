@@ -174,7 +174,7 @@ def _wall_time(value: datetime) -> datetime:
 
 
 def moment_keepers(items: list[DiscoveryItem], minutes: MomentMinutes) -> set[UUID]:
-    """Pick one photo per chain of captures with gaps at most the chosen interval."""
+    """Pick one photo per moment: captures within the chosen interval of its first photo."""
     if not minutes:
         return {item.id for item in items}
 
@@ -183,17 +183,17 @@ def moment_keepers(items: list[DiscoveryItem], minutes: MomentMinutes) -> set[UU
 
     keepers: set[UUID] = set()
     gap = timedelta(minutes=minutes)
-    previous: datetime | None = None
+    start: datetime | None = None
     keeper: DiscoveryItem | None = None
     for item in sorted(items, key=lambda item: (_wall_time(item.local_date_time), item.id)):
         date = _wall_time(item.local_date_time)
-        if previous is None or date - previous > gap:
+        if start is None or date - start > gap:
             if keeper is not None:
                 keepers.add(keeper.id)
             keeper = item
+            start = date
         elif keeper is not None and quality(item) > quality(keeper):
             keeper = item
-        previous = date
     if keeper is not None:
         keepers.add(keeper.id)
     return keepers
