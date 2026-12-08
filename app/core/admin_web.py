@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from fastapi.responses import RedirectResponse
 
 from app.core.admin import Result, UserManagement
-from app.core.auth import password_policy, username_key
+from app.core.auth import PASSWORD_CONFIRM_ERROR, password_policy, username_key
 from app.core.auth_web import AuthWeb, form_text, read_form
 
 UserID = Annotated[int, Path(ge=1, le=2**63 - 1)]
@@ -61,6 +61,8 @@ def admin_router(web: AuthWeb, export_directory: FilePath) -> APIRouter:
         if key is None or role not in {"admin", "user"}:
             return await render(request, "Enter a valid username and role.", 400)
         password = form_text(form, "password")
+        if password != form_text(form, "confirm_password"):
+            return await render(request, PASSWORD_CONFIRM_ERROR, 400)
         if not password_policy(password, name, ""):
             return await render(request, _CHANGE_GUIDANCE, 400)
         encoded = await web.auth.hash(password)
@@ -87,7 +89,10 @@ def admin_router(web: AuthWeb, export_directory: FilePath) -> APIRouter:
         target = await asyncio.to_thread(management.lookup, user_id)
         if target is None:
             raise HTTPException(status_code=404)
-        password = form_text(await read_form(request), "password")
+        form = await read_form(request)
+        password = form_text(form, "password")
+        if password != form_text(form, "confirm_password"):
+            return await render(request, PASSWORD_CONFIRM_ERROR, 400)
         if not password_policy(password, target[0], "") or await web.auth.verify(
             target[1], password
         ):

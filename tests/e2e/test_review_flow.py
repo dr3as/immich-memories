@@ -67,7 +67,8 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     expect(page).to_have_url(f"{gallery_url}/account/password")
     expect(page.get_by_role("heading", name="Change your password")).to_be_visible()
     page.get_by_label("Current password").fill("admin")
-    page.get_by_label("New password").fill("synthetic browser passphrase")
+    page.get_by_label("New password", exact=True).fill("synthetic browser passphrase")
+    page.get_by_label("Confirm new password").fill("synthetic browser passphrase")
     page.get_by_role("button", name="Save account").click()
     expect(page).to_have_url(f"{gallery_url}/")
 
