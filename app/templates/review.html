@@ -28,10 +28,7 @@
       <label>Search name <input name="name" maxlength="{{ max_search_name }}" value="{{ page.run.custom_name or '' }}" placeholder="{{ page.run.name }}"></label>
       <button type="submit">Save name</button>
     </form>
-    <form method="post" action="/searches/{{ page.run.id }}/delete">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Delete search</button>
-    </form>
+    <p><a href="/searches/{{ page.run.id }}/delete">Delete search</a></p>
   </details>
   {% if limit_message %}<p role="status">{{ limit_message }}</p>{% endif %}
   <p>{{ "{:,}".format(page.selected) }} of {{ "{:,}".format(page.total) }} selected. {{ "{:,}".format(page.filtered) }} shown by filter.</p>

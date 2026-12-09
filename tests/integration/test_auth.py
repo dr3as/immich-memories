@@ -28,7 +28,8 @@ from app import reset_admin
 from app.config import ConfigError, Settings, load_settings
 from app.core.admin import Result, UserManagement
 from app.core.auth import Auth, LoginThrottle, hash_password, password_policy
-from app.database import create_database_engine
+from app.core.exports_web import FAILURE_TEXT
+from app.database import create_database_engine, initialize_database
 from app.database.schema import (
     exclusions,
     export_jobs,
@@ -263,6 +264,7 @@ _REVIEW = {
     ("GET", "/searches"),
     ("POST", "/searches/{run_id}/rename"),
     ("POST", "/searches/{run_id}/refresh"),
+    ("GET", "/searches/{run_id}/delete"),
     ("POST", "/searches/{run_id}/delete"),
     ("POST", "/review/selection"),
     ("GET", "/review/items/{asset_id}"),
@@ -1611,7 +1613,7 @@ def test_saved_search_rename_delete_and_owner_scope(
                 response = await other.post(
                     path,
                     headers=_browser(yours),
-                    data={"csrf_token": _csrf(yours), "name": "Other"},
+                    data={"csrf_token": _csrf(yours), "name": "Other", "confirmed": "yes"},
                 )
                 _gallery_html(response, 404)
 
@@ -1632,10 +1634,29 @@ def test_saved_search_rename_delete_and_owner_scope(
             _gallery_html(too_long, 422)
 
             later = await _start_review(owner, month="2")
+            delete_path = f"/searches/{run_id}/delete"
+            gallery = await owner.get(review_path)
+            assert f'<a href="{delete_path}">Delete search</a>' in gallery.text
+            _gallery_html(await other.get(delete_path), 404)
+            confirm = await owner.get(delete_path)
+            _gallery_html(confirm)
+            assert "<h1>Delete Winter &lt;photos&gt;?</h1>" in confirm.text
+            cancel = re.search(r'<a href="([^"]+)">Cancel</a>', confirm.text)
+            assert cancel is not None and cancel[1] == review_path
+            _gallery_html(await owner.get(cancel[1]))
+            _gallery_html(
+                await owner.post(
+                    delete_path, headers=_browser(gallery), data={"csrf_token": _csrf(gallery)}
+                ),
+                400,
+            )
+            _gallery_html(await owner.get(review_path))
+            confirm = await owner.get(delete_path)
+            assert 'name="confirmed" value="yes"' in confirm.text
             deleted = await owner.post(
-                f"/searches/{run_id}/delete",
-                headers=_browser(gallery),
-                data={"csrf_token": _csrf(gallery)},
+                delete_path,
+                headers=_browser(confirm),
+                data={"csrf_token": _csrf(confirm), "confirmed": "yes"},
             )
             assert deleted.status_code == 303 and deleted.headers["location"] == "/searches"
             _gallery_html(await owner.get(review_path), 404)
@@ -2258,6 +2279,23 @@ def test_export_profiles_and_metadata_are_per_user(
     asyncio.run(run())
 
 
+def test_export_failure_text_covers_every_stored_code(tmp_path: Path) -> None:
+    initialize_database(tmp_path)
+    engine = create_database_engine(tmp_path)
+    try:
+        constraints = sa.inspect(engine).get_check_constraints("export_asset_failures")
+    finally:
+        engine.dispose()
+    reason_check = next(
+        constraint["sqltext"]
+        for constraint in constraints
+        if constraint["name"] == "ck_export_asset_failures_reason"
+    )
+    codes = set(re.findall(r"'([a-z_]+)'", reason_check))
+    assert codes and codes == FAILURE_TEXT.keys()
+    assert all(text.strip() and code not in text for code, text in FAILURE_TEXT.items())
+
+
 @pytest.mark.parametrize(
     ("byte_limit", "fail_one"), [(2 * 1024**3, False), (100, False), (2 * 1024**3, True)]
 )
@@ -2322,7 +2360,8 @@ def test_export_zip_progress_and_owner_scope(
                 return
             assert "2 of 2 processed" in job.text
             if fail_one:
-                assert "1 photo failed" in job.text and "decode_failed" in job.text
+                assert "1 photo failed" in job.text and "decode_failed" not in job.text
+                assert "Could not be read as an image (often HEIC or a damaged file)." in job.text
                 assert f"Export asset {failed_id} failed: decode_failed" in caplog.text
                 assert "synthetic private invalid image" not in caplog.text + job.text
                 export_id = url.rsplit("/", 1)[-1]
@@ -2335,7 +2374,7 @@ def test_export_zip_progress_and_owner_scope(
             deleted = await owner.post(
                 f"/searches/{owner_run}/delete",
                 headers=_browser(gallery),
-                data={"csrf_token": _csrf(gallery)},
+                data={"csrf_token": _csrf(gallery), "confirmed": "yes"},
             )
             assert deleted.status_code == 303
             _gallery_html(await owner.get(f"/review?run_id={owner_run}"), 404)
@@ -2429,7 +2468,7 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
                 await owner.post(
                     f"/searches/{owner_run}/delete",
                     headers=_browser(gallery),
-                    data={"csrf_token": _csrf(gallery)},
+                    data={"csrf_token": _csrf(gallery), "confirmed": "yes"},
                 )
             ).status_code == 303
             assert "Running." in (await owner.get(url)).text

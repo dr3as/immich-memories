@@ -297,6 +297,11 @@ def owned_run(db: Connection, user_id: int, run_id: UUID) -> ReviewRun | None:
     return _run(row) if row else None
 
 
+def get_run(engine: Engine, user_id: int, run_id: UUID) -> ReviewRun | None:
+    with engine.connect() as db:
+        return owned_run(db, user_id, run_id)
+
+
 def list_runs(engine: Engine, user_id: int) -> tuple[ReviewRun, ...]:
     with engine.connect() as db:
         return tuple(
