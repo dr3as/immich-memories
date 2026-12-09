@@ -7,7 +7,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import Engine
 
 from app.database.schema import exclusions, review_items
-from app.services.review import _active_run
+from app.services.review import owned_run
 
 
 def excluded_assets(engine: Engine, user_id: int) -> tuple[UUID, ...]:
@@ -24,8 +24,8 @@ def excluded_assets(engine: Engine, user_id: int) -> tuple[UUID, ...]:
 def exclude_photo(engine: Engine, user_id: int, run_id: UUID, asset_id: UUID) -> bool:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        run = _active_run(db, user_id)
-        if run is None or run.id != run_id:
+        run = owned_run(db, user_id, run_id)
+        if run is None:
             return False
         removed = db.scalar(
             review_items.delete()

@@ -3,6 +3,12 @@
 {% block content %}
 <div class="review-layout">
   <h1>Photo preview</h1>
+  {% if export_id %}
+  <p><a href="/exports/{{ export_id }}">Back to export</a></p>
+  <figure class="review-preview">
+    <img src="/review/items/{{ asset_id }}/thumbnail?size=preview&amp;export_id={{ export_id }}" alt="Photo {{ asset_id }}">
+  </figure>
+  {% else %}
   <nav class="review-controls" aria-label="Preview navigation">
     <a href="{{ back }}">Back to gallery</a>
     {% if previous %}<a rel="prev" href="{{ previous }}">Previous photo</a>{% endif %}
@@ -21,11 +27,12 @@
     <button type="submit">Exclude from future searches</button>
   </form>
   <figure class="review-preview">
-    <img src="/review/items/{{ item.id }}/thumbnail?size=preview" alt="Photo from {{ item.date.date() }}"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
+    <img src="/review/items/{{ item.id }}/thumbnail?size=preview&amp;run_id={{ run_id }}" alt="Photo from {{ item.date.date() }}"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
     <figcaption>
       <time datetime="{{ item.date.isoformat() }}">{{ item.date.strftime("%b %d, %Y") }}</time>
       {% if item.names %}<p>{{ item.names | join(", ") }}</p>{% endif %}
     </figcaption>
   </figure>
+  {% endif %}
 </div>
 {% endblock %}

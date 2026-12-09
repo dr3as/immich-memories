@@ -25,7 +25,6 @@ from app.services.connection import ConnectionReport, check_connection, log_repo
 from app.services.exports import ExportManager
 from app.services.identity import cancel_identity_checks
 from app.services.immich import ImmichClient, ImmichConfigurationError, ImmichTLSConfigurationError
-from app.services.review import clean_expired_reviews
 
 _logger = logging.getLogger("uvicorn.error").getChild("immich_connection")
 
@@ -60,7 +59,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     auth = Auth(engine, settings)
     auth.bootstrap()
     auth.clean_expired()
-    clean_expired_reviews(engine)
     exports = ExportManager(settings, engine)
     exports.startup()
     web = AuthWeb(auth)
@@ -103,7 +101,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.sleep(_CLEANUP_INTERVAL)
                 try:
                     await asyncio.to_thread(auth.clean_expired)
-                    await asyncio.to_thread(clean_expired_reviews, engine)
                     await asyncio.to_thread(exports.cleanup)
                 except (SQLAlchemyError, OSError) as exc:
                     _logger.error("Periodic cleanup failed (%s)", type(exc).__name__)

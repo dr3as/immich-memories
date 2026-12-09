@@ -214,7 +214,7 @@ def test_pending_migration_backs_up_committed_wal_data_and_prunes(tmp_path: Path
     with closing(sqlite3.connect(tmp_path / _FILENAME)) as migrated:
         assert migrated.execute("SELECT value FROM prior_data").fetchone() == ("synthetic",)
         assert migrated.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0006_export_asset_failures",
+            "0007_saved_searches",
         )
 
 
@@ -298,12 +298,12 @@ def test_pending_migrations_roll_back_together(
     shutil.copytree(Path(database_package.__file__).with_name("migrations"), migrations)
     monkeypatch.setattr(database_package, "_MIGRATIONS", migrations)
     versions = migrations / "versions"
-    (versions / "r0007_fixture.py").write_text(
+    (versions / "r0008_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0007_fixture"
-down_revision = "0006_export_asset_failures"
+revision = "0008_fixture"
+down_revision = "0007_saved_searches"
 
 def upgrade():
     op.create_table("fixture_first", sa.Column("id", sa.Integer, primary_key=True))
@@ -311,12 +311,12 @@ def upgrade():
     op.execute(settings.update().values(keep_camera=True))
 """
     )
-    (versions / "r0008_fixture.py").write_text(
+    (versions / "r0009_fixture.py").write_text(
         """import sqlalchemy as sa
 from alembic import op
 
-revision = "0008_fixture"
-down_revision = "0007_fixture"
+revision = "0009_fixture"
+down_revision = "0008_fixture"
 
 def upgrade():
     op.create_table("fixture_second", sa.Column("id", sa.Integer, primary_key=True))
@@ -329,7 +329,7 @@ def upgrade():
 
     with closing(sqlite3.connect(data / _FILENAME)) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0006_export_asset_failures",)
+            ("0007_saved_searches",)
         ]
         assert db.execute(
             "SELECT keep_camera FROM settings WHERE user_id = ?", (1,)
@@ -470,12 +470,67 @@ def test_review_migration_preserves_existing_r0003_data(tmp_path: Path) -> None:
             db.execute(selected_people.insert().values(user_id=1, person_id=_ID, position=0))
         initialize_database(tmp_path)
         with engine.connect() as db:
-            assert (
-                MigrationContext.configure(db).get_current_revision()
-                == "0006_export_asset_failures"
-            )
+            assert MigrationContext.configure(db).get_current_revision() == "0007_saved_searches"
             assert db.scalar(sa.select(selected_people.c.person_id)) == _ID
             assert db.execute(review_runs.select()).first() is None
             assert db.execute(review_items.select()).first() is None
+    finally:
+        engine.dispose()
+
+
+def test_saved_search_migration_preserves_run_items_and_exports(tmp_path: Path) -> None:
+    (tmp_path / _FILENAME).touch(mode=0o600)
+    engine = create_database_engine(tmp_path)
+    asset_id = UUID(int=2)
+    job_id = UUID(int=3)
+    try:
+        with engine.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            command.upgrade(migration_config(db), "0006_export_asset_failures")
+            db.execute(
+                users.insert().values(
+                    id=1,
+                    username="Fixture",
+                    username_key="fixture",
+                    password_hash=_FIXTURE_HASH,
+                    role="user",
+                )
+            )
+            db.exec_driver_sql(
+                "INSERT INTO review_runs "
+                "(id, user_id, month, exclude_current_year, person_ids, stop_reason, "
+                "created_at, random_seed) "
+                "VALUES (?,1,1,1,?,'complete','2024-01-01',?)",
+                (str(_ID), f'["{asset_id}"]', str(_ID)),
+            )
+            db.execute(
+                review_items.insert().values(
+                    run_id=_ID,
+                    asset_id=asset_id,
+                    position=0,
+                    local_date_time=datetime(2024, 1, 1),
+                    year=2024,
+                    people=[],
+                    selected=False,
+                )
+            )
+            db.execute(export_jobs.insert().values(id=job_id, created_by=1, settings_snapshot={}))
+        initialize_database(tmp_path)
+        with engine.begin() as db:
+            preserved = db.execute(sa.select(review_items)).one()
+            assert (preserved.run_id, preserved.asset_id, preserved.selected) == (
+                _ID,
+                asset_id,
+                False,
+            )
+            prior = db.execute(sa.select(review_runs)).one()
+            assert prior.id == _ID and prior.name is None and prior.moment_minutes is None
+            assert db.scalar(sa.select(export_jobs.c.id)) == job_id
+            assert db.scalar(sa.select(export_jobs.c.review_run_id)) is None
+            db.execute(review_runs.insert().values(dict(prior._mapping, id=UUID(int=4))))
+            db.execute(review_runs.delete().where(review_runs.c.id == _ID))
+            assert db.execute(sa.select(review_items)).first() is None
+            assert db.scalar(sa.select(sa.func.count()).select_from(review_runs)) == 1
+            assert db.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
     finally:
         engine.dispose()

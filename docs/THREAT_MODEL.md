@@ -55,7 +55,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control | Test or CI check |
 |---|---|---|
 | Key leakage via logs/errors | `SecretStr`; configuration loaded once at startup through `load_settings()`, which emits a sanitized `ConfigError` (no input values, original `ValidationError` not chained); tests for direct and environment-sourced keys; CI checks container logs for a synthetic key; Immich client suppresses HTTPX/HTTP Core wire logs during requests and returns typed, sanitized errors without upstream bodies or exception chains | `tests/unit/test_config.py`; `test_api_key_absent_from_errors_logs_and_reprs`; `test_search_html_errors_and_result_cap_message`; Compose smoke test |
-| Key exposure to browser | Browser never talks to Immich; all thumbnails proxied | `test_thumbnail_proxy_validates_auth_uuid_type_and_size`; `test_review_shuffle_thumbnail_hardening_replacement_and_expiry` |
+| Key exposure to browser | Browser never talks to Immich; all thumbnails proxied | `test_thumbnail_proxy_validates_auth_uuid_type_and_size`; `test_review_shuffle_thumbnail_hardening_and_retention` |
 | Over-privileged key | Documented minimum permissions; connection check rejects missing permissions, warns on extra or `all` permissions, and checks `isAdmin` with `GET /api/users/me` | `test_missing_permissions_are_listed_and_stop_identity`; `test_all_and_extra_permissions_admin_and_http_warnings` |
 | Key at rest | Docker secret file (`*_FILE`) owned by UID 10001 with mode `0400`, read with a hard size bound, regular files only; never stored in SQLite or settings | `tests/unit/test_config.py`; `test_no_secret_columns_besides_password_hash`; Open gaps |
 
@@ -65,7 +65,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|---|
 | SSRF via user-supplied URLs | Immich URL is admin config (env), not a UI field; no endpoint accepts URLs; asset IDs validated as UUIDs before path construction | `test_invalid_immich_urls`; `test_invalid_asset_and_person_ids_and_thumbnail_size_stop_before_io` |
 | Person-thumbnail proxy abuse | Authenticated same-origin route accepts a UUID only and checks the saved Immich account. The client uses its configured origin and fixed allowlisted path. The proxy allows declared JPEG, PNG and WebP only, applies the byte limit and sends `nosniff` with private caching that varies by session cookie. | `test_thumbnail_proxy_validates_auth_uuid_type_and_size` |
-| Review asset proxy abuse | UUID and size are validated. The server first checks membership in the authenticated user's active, unexpired SQLite review run and makes no Immich call on a miss. Authorized requests verify Immich identity and apply the raster MIME allowlist, media byte limit, `nosniff` and private, cookie-varying caching. | `test_review_shuffle_thumbnail_hardening_replacement_and_expiry` |
+| Review asset proxy abuse | UUID and size are validated. The server first checks membership in the requested review run, export failure list or exclusion list owned by the authenticated user and makes no Immich call on a miss. Authorized requests verify Immich identity and apply the raster MIME allowlist, media byte limit, `nosniff` and private, cookie-varying caching. | `test_review_shuffle_thumbnail_hardening_and_retention` |
 | Redirect to other host carrying `x-api-key` | `follow_redirects=False`; any 3xx is an error | `test_non_retryable_status` |
 | DNS rebinding | Base URL fixed at client construction; client sends requests only to that origin without ambient proxies; **residual** risk documented (see §5) | test_non_retryable_status (redirects); Open gaps |
 | Modifying Immich data | Operation allowlist (method + path template) enforced in the client; read-only key permissions; security test that every non-allowlisted call raises before I/O | `tests/security/test_immich_allowlist.py` |
@@ -79,7 +79,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 |---|---|---|
 | XSS (people names, filenames from Immich are attacker-controllable) | Jinja2 autoescaping, strict CSP without `unsafe-inline`, no inline scripts, HTMX loaded from `/static` | `test_review_paging_selection_sort_preview_and_user_isolation`; `test_security_headers_present`; Open gaps |
 | Clickjacking | `frame-ancestors 'none'`, `X-Frame-Options: DENY` | `test_security_headers_present` |
-| IDOR on reviews | The application derives ownership from the authenticated session. Run IDs and page item IDs from forms are checked against that user's current run before mutations. A page save checks the current sorted and filtered slice. | `test_review_paging_selection_sort_preview_and_user_isolation`; `test_review_navigation_saves_page_and_validates_the_current_view` |
+| IDOR on reviews | The application derives ownership from the authenticated session. Run IDs and page item IDs from forms are checked against the explicit run owned by that user before mutations. A page save checks the current sorted and filtered slice. | `test_review_paging_selection_sort_preview_and_user_isolation`; `test_review_navigation_saves_page_and_validates_the_current_view` |
 | IDOR on exports | Export IDs are random UUIDs **and** checked against the authenticated session/user | `test_export_zip_progress_and_owner_scope`; see #20 for the cancellation route |
 | Path traversal | Server-generated filenames only; IDs validated; download opens a UUID-derived basename in the private export directory and refuses symlinks | test_export_zip_progress_and_owner_scope (download UUID validation); Open gaps |
 | SQL injection | Parameterised queries only | `test_database_has_no_dynamically_built_sql` |
@@ -100,16 +100,16 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control | Test or CI check |
 |---|---|---|
 | Disk exhaustion | Per-export size cap, max concurrent jobs, max retained exports, free-space check before start | test_export_zip_progress_and_owner_scope (ZIP byte cap); Open gaps |
-| Stale private data | 24-hour retention, cleanup on failure, startup sweep of interrupted exports and orphaned `.part` files | `test_export_restart_cleans_partial_and_marks_interrupted_job`; `test_export_zip_progress_and_owner_scope`; see #20 for cancellation and periodic expiry |
+| Stale private data | 24-hour export retention, cleanup on failure, startup sweep of interrupted exports and orphaned `.part` files | `test_export_restart_cleans_partial_and_marks_interrupted_job`; `test_export_zip_progress_and_owner_scope`; see #20 for cancellation and periodic expiry |
 | Interference between jobs | Unique private paths per job UUID; atomic rename of finished ZIP | test_export_zip_progress_and_owner_scope (completed ZIP); Open gaps |
 | Other local users reading files | Files created with `0600`, directories `0700`, container runs as dedicated UID | test_private_files_and_pragmas_on_multiple_connections (database files); Open gaps |
 
 The SQLite database, its journals and pre-upgrade backups have mode `0600`.
 Backups are kept under a `0700` directory and may contain the same private state
 as the database, including local password hashes once #6 ships. Protect the
-host volume and off-volume backups. Review runs retain private capture dates and
-visible person names for up to 24 hours in the live database, plus the
-cleanup interval. Backups can retain earlier copies. File modes do not encrypt storage or
+host volume and off-volume backups. Saved searches retain private capture
+dates and visible person names until deleted, evicted under the per-user cap
+or removed with the user's account. Backups can retain earlier copies. File modes do not encrypt storage or
 protect it from a privileged host account. API keys and other connection
 secrets stay in environment variables or secret files. Construct export
 snapshots from explicitly selected export preferences and profile fields.

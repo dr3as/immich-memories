@@ -3,7 +3,31 @@
 {% block content %}
 <div class="review-layout">
   <h1>Review photos</h1>
-  <p><a href="/search">New search</a></p>
+  <p><a href="/searches">Saved searches</a> · <a href="/search">New search</a></p>
+  <h2>{{ page.run.name }}</h2>
+  <details>
+    <summary>Search settings</summary>
+    <dl>
+      <dt>Month</dt><dd>{{ page.run.month_label }}</dd>
+      <dt>Years</dt><dd>{{ page.run.start_year or 'Earliest' }}–{{ page.run.end_year or 'Latest' }}</dd>
+      <dt>Exclude current year</dt><dd>{{ 'Yes' if page.run.exclude_current_year else 'No' }}</dd>
+      <dt>Selected people</dt><dd>{{ page.run.people_count }}</dd>
+      <dt>Moment interval</dt>
+      <dd>{% if page.run.moment_minutes is none %}Not recorded{% else %}{{ page.run.moment_minutes }} minutes{% endif %}</dd>
+    </dl>
+  </details>
+  <details>
+    <summary>Manage search</summary>
+    <form method="post" action="/searches/{{ page.run.id }}/rename">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Search name <input name="name" maxlength="{{ max_search_name }}" value="{{ page.run.custom_name or '' }}" placeholder="{{ page.run.name }}"></label>
+      <button type="submit">Save name</button>
+    </form>
+    <form method="post" action="/searches/{{ page.run.id }}/delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">Delete search</button>
+    </form>
+  </details>
   {% if limit_message %}<p role="status">{{ limit_message }}</p>{% endif %}
   <p>{{ "{:,}".format(page.selected) }} of {{ "{:,}".format(page.total) }} selected. {{ "{:,}".format(page.filtered) }} shown by filter.</p>
   <form method="post" action="{{ url(view, selection=true) }}">
@@ -46,7 +70,7 @@
       <div class="review-grid">
         {% for item in page.items %}
           <article>
-            <img src="/review/items/{{ item.id }}/thumbnail?size=thumbnail" alt="Photo from {{ item.date.date() }}" loading="lazy"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
+            <img src="/review/items/{{ item.id }}/thumbnail?size=thumbnail&amp;run_id={{ page.run.id }}" alt="Photo from {{ item.date.date() }}" loading="lazy"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
             <p><time datetime="{{ item.date.isoformat() }}">{{ item.date.strftime("%b %d, %Y") }}</time></p>
             {% if item.names %}<p>{{ item.names | join(", ") }}</p>{% endif %}
             <input type="hidden" name="visible_id" value="{{ item.id }}">

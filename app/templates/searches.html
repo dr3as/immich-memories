@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Saved searches · Immich Memories{% endblock %}
+{% block content %}
+<h1>Saved searches</h1>
+<p><a href="/search">New search</a></p>
+{% if runs %}
+<ul>
+{% for run in runs %}
+  <li><a href="/review?run_id={{ run.id }}">{{ run.name }}</a></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>You have no saved searches yet.</p>
+{% endif %}
+{% endblock %}

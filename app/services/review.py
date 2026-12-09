@@ -1,14 +1,16 @@
-"""Store and navigate one bounded, expiring review run per application user."""
+"""Store and navigate saved searches and review results for each user."""
 
+from calendar import month_name
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from hashlib import sha256
 from itertools import batched
 from typing import Literal
 from uuid import UUID, uuid4
 
-from sqlalchemy import Integer, RowMapping, func, select, union_all
+from sqlalchemy import Integer, RowMapping, func, select
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.sql import Select
 
 from app.database.schema import exclusions, review_items, review_runs
 from app.services.discovery import (
@@ -18,7 +20,8 @@ from app.services.discovery import (
     moment_keepers,
 )
 
-_RUN_LIFETIME = timedelta(hours=24)
+MAX_SAVED_SEARCHES = 50
+MAX_SEARCH_NAME = 100
 PAGE_SIZES = (60, 120, 240)
 PageSize = Literal[60, 120, 240]
 DEFAULT_PAGE_SIZE: PageSize = 120
@@ -40,6 +43,26 @@ class ReviewRun:
     id: UUID
     seed: UUID
     stop_reason: DiscoveryStopReason
+    custom_name: str | None
+    month: int
+    start_year: int | None
+    end_year: int | None
+    exclude_current_year: bool
+    moment_minutes: int | None
+    people_count: int
+
+    @property
+    def month_label(self) -> str:
+        return month_name[self.month]
+
+    @property
+    def name(self) -> str:
+        people = "person" if self.people_count == 1 else "people"
+        return self.custom_name or (
+            f"{self.month_label}, {self.start_year or 'earliest'}\u2013"
+            f"{self.end_year or 'latest'}, "
+            f"{self.people_count} {people}"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,25 +98,35 @@ class ReviewPage:
     years: tuple[ReviewYear, ...]
 
 
-def _cutoff() -> datetime:
-    return datetime.now(UTC) - _RUN_LIFETIME
+class SavedSearchLimitError(ValueError):
+    """The owner has reached the limit and all existing searches are named."""
 
 
-def clean_expired_reviews(engine: Engine) -> None:
-    with engine.begin() as db:
-        db.execute(review_runs.delete().where(review_runs.c.created_at <= _cutoff()))
-
-
-def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: DiscoveryResult) -> None:
+def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: DiscoveryResult) -> UUID:
     run_id = uuid4()
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        db.execute(review_runs.delete().where(review_runs.c.user_id == query.user_id))
+        owned = review_runs.c.user_id == query.user_id
+        count = db.scalar(select(func.count()).select_from(review_runs).where(owned))
+        if count == MAX_SAVED_SEARCHES:
+            oldest = db.scalar(
+                select(review_runs.c.id)
+                .where(owned, review_runs.c.name.is_(None))
+                .order_by(review_runs.c.created_at, review_runs.c.id)
+                .limit(1)
+            )
+            if oldest is None:
+                raise SavedSearchLimitError(
+                    f"All {MAX_SAVED_SEARCHES} saved searches have names. "
+                    "Delete one before searching again."
+                )
+            db.execute(review_runs.delete().where(owned, review_runs.c.id == oldest))
         db.execute(
             review_runs.insert().values(
                 id=run_id,
                 user_id=query.user_id,
                 month=month,
+                moment_minutes=query.moment_minutes,
                 start_year=query.start_year,
                 end_year=query.end_year,
                 exclude_current_year=query.exclude_current_year,
@@ -137,14 +170,92 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
                 ],
             )
 
+    return run_id
 
-def _active_run(db: Connection, user_id: int) -> ReviewRun | None:
-    row = db.execute(
-        select(review_runs.c.id, review_runs.c.random_seed, review_runs.c.stop_reason).where(
-            review_runs.c.user_id == user_id, review_runs.c.created_at > _cutoff()
+
+def _runs(
+    user_id: int,
+) -> Select[
+    tuple[
+        UUID,
+        UUID,
+        DiscoveryStopReason,
+        str | None,
+        int,
+        int | None,
+        int | None,
+        bool,
+        int | None,
+        int,
+    ]
+]:
+    return select(
+        review_runs.c.id,
+        review_runs.c.random_seed,
+        review_runs.c.stop_reason,
+        review_runs.c.name,
+        review_runs.c.month,
+        review_runs.c.start_year,
+        review_runs.c.end_year,
+        review_runs.c.exclude_current_year,
+        review_runs.c.moment_minutes,
+        func.json_array_length(review_runs.c.person_ids).label("people_count"),
+    ).where(review_runs.c.user_id == user_id)
+
+
+def _run(row: RowMapping) -> ReviewRun:
+    return ReviewRun(
+        row.id,
+        row.random_seed,
+        row.stop_reason,
+        row.name,
+        row.month,
+        row.start_year,
+        row.end_year,
+        row.exclude_current_year,
+        row.moment_minutes,
+        row.people_count,
+    )
+
+
+def owned_run(db: Connection, user_id: int, run_id: UUID) -> ReviewRun | None:
+    row = db.execute(_runs(user_id).where(review_runs.c.id == run_id)).mappings().first()
+    return _run(row) if row else None
+
+
+def list_runs(engine: Engine, user_id: int) -> tuple[ReviewRun, ...]:
+    with engine.connect() as db:
+        return tuple(
+            _run(row)
+            for row in db.execute(
+                _runs(user_id).order_by(review_runs.c.created_at.desc(), review_runs.c.id.desc())
+            ).mappings()
         )
-    ).first()
-    return ReviewRun(row.id, row.random_seed, row.stop_reason) if row else None
+
+
+def rename_run(engine: Engine, user_id: int, run_id: UUID, name: str | None) -> bool:
+    with engine.begin() as db:
+        return (
+            db.scalar(
+                review_runs.update()
+                .where(review_runs.c.user_id == user_id, review_runs.c.id == run_id)
+                .values(name=name)
+                .returning(review_runs.c.id)
+            )
+            is not None
+        )
+
+
+def delete_run(engine: Engine, user_id: int, run_id: UUID) -> bool:
+    with engine.begin() as db:
+        return (
+            db.scalar(
+                review_runs.delete()
+                .where(review_runs.c.user_id == user_id, review_runs.c.id == run_id)
+                .returning(review_runs.c.id)
+            )
+            is not None
+        )
 
 
 def _year_counts(db: Connection, run: ReviewRun) -> tuple[ReviewYear, ...]:
@@ -222,11 +333,11 @@ def _items(db: Connection, run_id: UUID, ids: list[UUID]) -> tuple[ReviewItem, .
     return tuple(by_id[asset_id] for asset_id in ids)
 
 
-def review_page(engine: Engine, user_id: int, view: View) -> ReviewPage | None:
+def review_page(engine: Engine, user_id: int, run_id: UUID, view: View) -> ReviewPage | None:
     with engine.connect() as db:
         # Keep run, counters and item data in the same SQLite read snapshot.
         db.exec_driver_sql("BEGIN")
-        run = _active_run(db, user_id)
+        run = owned_run(db, user_id, run_id)
         if run is None:
             return None
         years = _year_counts(db, run)
@@ -245,11 +356,11 @@ def review_page(engine: Engine, user_id: int, view: View) -> ReviewPage | None:
 
 
 def review_preview(
-    engine: Engine, user_id: int, asset_id: UUID, view: View
+    engine: Engine, user_id: int, run_id: UUID, asset_id: UUID, view: View
 ) -> tuple[ReviewRun, ReviewItem, UUID | None, UUID | None] | None:
     with engine.connect() as db:
         db.exec_driver_sql("BEGIN")
-        run = _active_run(db, user_id)
+        run = owned_run(db, user_id, run_id)
         if run is None:
             return None
         _require_year(db, run, view.year)
@@ -263,21 +374,29 @@ def review_preview(
         return run, item, previous, following
 
 
-def allows_thumbnail(engine: Engine, user_id: int, asset_id: UUID) -> bool:
+def allows_thumbnail(engine: Engine, user_id: int, asset_id: UUID, run_id: UUID | None) -> bool:
     with engine.connect() as db:
-        in_run = (
-            select(review_items.c.asset_id)
-            .join(review_runs, review_items.c.run_id == review_runs.c.id)
-            .where(
-                review_runs.c.user_id == user_id,
-                review_runs.c.created_at > _cutoff(),
-                review_items.c.asset_id == asset_id,
+        if run_id is None:
+            return (
+                db.scalar(
+                    select(exclusions.c.asset_id).where(
+                        exclusions.c.user_id == user_id, exclusions.c.asset_id == asset_id
+                    )
+                )
+                is not None
             )
+        return (
+            db.scalar(
+                select(review_items.c.asset_id)
+                .join(review_runs, review_items.c.run_id == review_runs.c.id)
+                .where(
+                    review_runs.c.id == run_id,
+                    review_runs.c.user_id == user_id,
+                    review_items.c.asset_id == asset_id,
+                )
+            )
+            is not None
         )
-        excluded = select(exclusions.c.asset_id).where(
-            exclusions.c.user_id == user_id, exclusions.c.asset_id == asset_id
-        )
-        return db.scalar(union_all(in_run, excluded).limit(1)) is not None
 
 
 SelectionAction = Literal["save", "select_all", "deselect_all", "shuffle"]
@@ -296,8 +415,8 @@ def update_selection(
 ) -> SelectionStatus:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        run = _active_run(db, user_id)
-        if run is None or run.id != run_id:
+        run = owned_run(db, user_id, run_id)
+        if run is None:
             return "missing"
         _require_year(db, run, view.year)
         if target_year != view.year:
@@ -332,8 +451,8 @@ def update_preview_selection(
 ) -> bool:
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        run = _active_run(db, user_id)
-        if run is None or run.id != run_id:
+        run = owned_run(db, user_id, run_id)
+        if run is None:
             return False
         _require_year(db, run, year)
         items = review_items.update().where(

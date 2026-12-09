@@ -23,20 +23,26 @@ from app.services.discovery import (
     discovery_stop_message,
 )
 from app.services.exclusions import exclude_photo, excluded_assets, restore_photo
+from app.services.exports import allows_failure_preview
 from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.immich import ImmichError, ImmichNotFoundError, ThumbnailSize
 from app.services.people import saved_person_ids
 from app.services.profiles import list_profiles
 from app.services.review import (
     DEFAULT_PAGE_SIZE,
+    MAX_SEARCH_NAME,
     PAGE_SIZES,
     PageSize,
     ReviewFilter,
     ReviewSort,
     ReviewYearError,
+    SavedSearchLimitError,
     SelectionAction,
     View,
     allows_thumbnail,
+    delete_run,
+    list_runs,
+    rename_run,
     review_page,
     review_preview,
     store_run,
@@ -78,11 +84,12 @@ def _view(request: Request) -> View:
     return View(values.sort, values.filter, values.page, values.per_page, values.year)
 
 
-def _url(view: View, *, asset_id: UUID | None = None, selection: bool = False) -> str:
+def _url(run_id: UUID, view: View, *, asset_id: UUID | None = None, selection: bool = False) -> str:
     path = "/review/selection" if selection else "/review"
     if asset_id is not None:
         path = f"/review/items/{asset_id}"
     params = {
+        "run_id": str(run_id),
         "sort": view.sort,
         "filter": view.filter,
         "page": view.page,
@@ -204,16 +211,45 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await failed(str(error), 503)
         except ImmichError:
             return await failed("Could not search Immich. Try again.", 502)
-        await asyncio.to_thread(store_run, engine, query, query.month or current_month(), result)
-        return RedirectResponse("/review", status_code=303)
+        try:
+            run_id = await asyncio.to_thread(
+                store_run, engine, query, query.month or current_month(), result
+            )
+        except SavedSearchLimitError as error:
+            return await failed(str(error), 409)
+        return RedirectResponse(f"/review?run_id={run_id}", status_code=303)
 
     async def review_error(request: Request, message: str, status: int) -> Response:
         return await web.account_page(
             request, "review_error.html", {"error": message}, status=status
         )
 
+    @router.get("/searches")
+    async def searches(request: Request) -> Response:
+        runs = await asyncio.to_thread(list_runs, engine, web.session(request).account.id)
+        return await web.account_page(request, "searches.html", {"runs": runs})
+
+    @router.post("/searches/{run_id}/rename")
+    async def rename(request: Request, run_id: UUID) -> Response:
+        name = form_text(await read_form(request), "name").strip()
+        if len(name) > MAX_SEARCH_NAME:
+            return await review_error(request, f"Use {MAX_SEARCH_NAME} characters or fewer.", 422)
+        if not await asyncio.to_thread(
+            rename_run, engine, web.session(request).account.id, run_id, name or None
+        ):
+            return await review_error(request, "Saved search not found.", 404)
+        return RedirectResponse(f"/review?run_id={run_id}", status_code=303)
+
+    @router.post("/searches/{run_id}/delete")
+    async def delete(request: Request, run_id: UUID) -> Response:
+        if not await asyncio.to_thread(delete_run, engine, web.session(request).account.id, run_id):
+            return await review_error(request, "Saved search not found.", 404)
+        return RedirectResponse("/searches", status_code=303)
+
     @router.get("/review")
-    async def review(request: Request) -> Response:
+    async def review(request: Request, run_id: UUID | None = None) -> Response:
+        if run_id is None:
+            return RedirectResponse("/searches", status_code=303)
         try:
             view = _view(request)
         except ValidationError:
@@ -222,14 +258,14 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             )
         try:
             page = await asyncio.to_thread(
-                review_page, engine, web.session(request).account.id, view
+                review_page, engine, web.session(request).account.id, run_id, view
             )
         except ReviewYearError:
             return await review_error(request, _YEAR_ERROR, 422)
         if page is None:
             return await review_error(request, "Start a search to review photos.", 404)
         if view.page > page.pages:
-            return RedirectResponse(_url(replace(view, page=page.pages)), status_code=303)
+            return RedirectResponse(_url(run_id, replace(view, page=page.pages)), status_code=303)
         profiles = await asyncio.to_thread(list_profiles, engine, web.session(request).account.id)
         years = [entry.year for entry in page.years]
         previous_year = next(
@@ -245,7 +281,8 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                 "page": page,
                 "profiles": profiles,
                 "view": view,
-                "url": _url,
+                "url": lambda view, **options: _url(run_id, view, **options),
+                "max_search_name": MAX_SEARCH_NAME,
                 "page_sizes": PAGE_SIZES,
                 "previous_year": previous_year,
                 "next_year": next_year,
@@ -254,20 +291,31 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         )
 
     @router.get("/review/items/{asset_id}")
-    async def preview(request: Request, asset_id: UUID) -> Response:
+    async def preview(
+        request: Request, asset_id: UUID, run_id: UUID | None = None, export_id: UUID | None = None
+    ) -> Response:
         try:
             view = _view(request)
         except ValidationError:
             return await review_error(
                 request, "Choose a valid sort, filter, page size, page and year.", 422
             )
-        try:
-            result = await asyncio.to_thread(
-                review_preview, engine, web.session(request).account.id, asset_id, view
-            )
-        except ReviewYearError:
-            return await review_error(request, _YEAR_ERROR, 422)
-        if result is None:
+        user_id = web.session(request).account.id
+        result = None
+        if run_id is not None:
+            try:
+                result = await asyncio.to_thread(
+                    review_preview, engine, user_id, run_id, asset_id, view
+                )
+            except ReviewYearError:
+                return await review_error(request, _YEAR_ERROR, 422)
+        if result is None or run_id is None:
+            if export_id is not None and await asyncio.to_thread(
+                allows_failure_preview, engine, user_id, export_id, asset_id
+            ):
+                return await web.account_page(
+                    request, "review_preview.html", {"asset_id": asset_id, "export_id": export_id}
+                )
             return await review_error(request, "This photo is unavailable.", 404)
         run, item, previous, following = result
         return await web.account_page(
@@ -276,10 +324,12 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             {
                 "item": item,
                 "run_id": run.id,
-                "preview_url": _url(view, asset_id=asset_id),
-                "back": _url(view),
-                "previous": _url(view, asset_id=previous) if previous is not None else None,
-                "following": _url(view, asset_id=following) if following is not None else None,
+                "preview_url": _url(run_id, view, asset_id=asset_id),
+                "back": _url(run_id, view),
+                "previous": _url(run_id, view, asset_id=previous) if previous is not None else None,
+                "following": _url(run_id, view, asset_id=following)
+                if following is not None
+                else None,
             },
         )
 
@@ -343,7 +393,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, "This review run is unavailable.", 404)
         if status == "stale":
             return await review_error(request, "The page changed. Reload before saving.", 409)
-        return RedirectResponse(_url(target), status_code=303)
+        return RedirectResponse(_url(payload.run_id, target), status_code=303)
 
     @router.post("/review/items/{asset_id}")
     async def preview_selection(request: Request, asset_id: UUID) -> Response:
@@ -369,7 +419,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, _YEAR_ERROR, 422)
         if not saved:
             return await review_error(request, "This photo is unavailable.", 404)
-        return RedirectResponse(_url(view, asset_id=asset_id), status_code=303)
+        return RedirectResponse(_url(payload.run_id, view, asset_id=asset_id), status_code=303)
 
     @router.post("/review/items/{asset_id}/exclude")
     async def exclude(request: Request, asset_id: UUID) -> Response:
@@ -381,7 +431,7 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             exclude_photo, engine, web.session(request).account.id, run_id, asset_id
         ):
             return await review_error(request, "This photo is unavailable.", 404)
-        return RedirectResponse("/review", status_code=303)
+        return RedirectResponse(f"/review?run_id={run_id}", status_code=303)
 
     @router.get("/exclusions")
     async def list_exclusions(request: Request) -> Response:
@@ -402,10 +452,17 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
         asset_id: UUID,
         client: Immich,
         size: ThumbnailSize = "thumbnail",
+        run_id: UUID | None = None,
+        export_id: UUID | None = None,
     ) -> Response:
-        if not await asyncio.to_thread(
-            allows_thumbnail, engine, web.session(request).account.id, asset_id
-        ):
+        user_id = web.session(request).account.id
+        if export_id is None:
+            allowed = await asyncio.to_thread(allows_thumbnail, engine, user_id, asset_id, run_id)
+        else:
+            allowed = await asyncio.to_thread(
+                allows_failure_preview, engine, user_id, export_id, asset_id
+            )
+        if not allowed:
             raise HTTPException(status_code=404)
         if client is None:
             raise HTTPException(status_code=502, detail="Could not load thumbnail.")

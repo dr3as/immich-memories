@@ -93,7 +93,8 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     page.get_by_label("Group moments").select_option(label="Off")
     expect(month).to_have_value("12")
     page.get_by_role("button", name="Search", exact=True).click()
-    expect(page).to_have_url(f"{gallery_url}/review")
+    expect(page).to_have_url(re.compile(r"/review\?run_id=[\da-f-]+$"))
+    run_url = page.url
     expect(page.get_by_text("130 of 130 selected", exact=False)).to_be_visible()
     expect(page.get_by_text("Page 1 of 2", exact=True)).to_be_visible()
     images = page.locator(".review-grid img")
@@ -146,7 +147,7 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     expect(page.get_by_text("127 of 130 selected", exact=False)).to_be_visible()
 
     page.set_viewport_size({"width": 390, "height": 844})
-    page.goto(f"{gallery_url}/review")
+    page.goto(run_url)
     expect(page.get_by_role("heading", name="Review photos")).to_be_visible()
     assert page.evaluate(
         "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
@@ -156,7 +157,7 @@ def test_photo_review_flow(chromium_page: Page, gallery_url: str) -> None:
     page.goto(f"{gallery_url}/")
     page.get_by_role("button", name="Sign out").click()
     expect(page).to_have_url(f"{gallery_url}/login")
-    page.goto(f"{gallery_url}/review")
+    page.goto(run_url)
     expect(page).to_have_url(f"{gallery_url}/login")
     diagnostics = f"Failed HTTP responses: {failed_responses}"
     assert not csp_violations, f"CSP violations: {csp_violations}\n{diagnostics}"
