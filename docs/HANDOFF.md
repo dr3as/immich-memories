@@ -119,3 +119,23 @@ passed with 68 files formatted, 52 source files type checked, 267 tests
 passed in 58.58 seconds, one Chromium test deselected and one Starlette
 deprecation warning. The run used the cached environment and a local
 TestClient wakeup fixture.
+
+## Refresh saved searches (Refs #50)
+
+This branch changes the saved-search review service, its discovery-based
+refresh, and the review form. It uses the existing export snapshot.
+
+Refresh reruns the saved query on demand. It keeps choices for matching photos
+and keeps an existing representative when a new stack or duplicate member
+would otherwise replace it. New photos enter deselected if their moment
+already has a selection. A complete refresh removes missing results and
+reports the number added and removed. If discovery reaches a limit, the
+saved results are kept because an incomplete response cannot confirm removals.
+Older searches with no recorded moment interval use the five-minute default
+when refreshed. Running exports keep their original snapshot.
+
+`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest`
+passed with 68 files formatted, 52 source files type checked, 270 tests
+passed in 61.87 seconds, one Chromium test deselected and one Starlette
+TestClient deprecation warning. The run used the cached environment and a
+local TestClient wakeup fixture.

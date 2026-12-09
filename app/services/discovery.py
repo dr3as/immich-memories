@@ -1,7 +1,7 @@
 """Search one historical calendar month across years for an authenticated user."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from itertools import batched
@@ -173,28 +173,38 @@ def _wall_time(value: datetime) -> datetime:
     return value.replace(tzinfo=None)
 
 
-def moment_keepers(items: list[DiscoveryItem], minutes: MomentMinutes) -> set[UUID]:
-    """Pick one photo per moment: captures within the chosen interval of its first photo."""
+def moment_keepers(
+    items: list[DiscoveryItem],
+    minutes: MomentMinutes,
+    *,
+    existing: Mapping[UUID, bool] | None = None,
+) -> set[UUID]:
+    """Keep existing choices and pick one new photo per unoccupied moment."""
+    previous = existing if existing is not None else {}
+    keepers = {item.id for item in items if previous.get(item.id)}
     if not minutes:
-        return {item.id for item in items}
+        return keepers | {item.id for item in items if item.id not in previous}
 
     def quality(item: DiscoveryItem) -> tuple[bool, bool, int]:
         return item.is_favorite, item.is_edited, (item.width or 0) * (item.height or 0)
 
-    keepers: set[UUID] = set()
     gap = timedelta(minutes=minutes)
     start: datetime | None = None
     keeper: DiscoveryItem | None = None
+    occupied = False
     for item in sorted(items, key=lambda item: (_wall_time(item.local_date_time), item.id)):
         date = _wall_time(item.local_date_time)
         if start is None or date - start > gap:
-            if keeper is not None:
+            if keeper is not None and not occupied:
                 keepers.add(keeper.id)
-            keeper = item
             start = date
-        elif keeper is not None and quality(item) > quality(keeper):
+            keeper = None
+            occupied = False
+        if item.id in previous:
+            occupied |= previous[item.id]
+        elif keeper is None or quality(item) > quality(keeper):
             keeper = item
-    if keeper is not None:
+    if keeper is not None and not occupied:
         keepers.add(keeper.id)
     return keepers
 
@@ -206,6 +216,7 @@ async def discover_month(
     engine: Engine,
     *,
     max_results: int | None = None,
+    preferred_assets: frozenset[UUID] = frozenset(),
     clock: Callable[[], datetime] = _utc_now,
 ) -> DiscoveryResult:
     """Return bounded newest-first results. The caller supplies the authenticated user ID."""
@@ -236,8 +247,8 @@ async def discover_month(
     latest = _wall_time(now.astimezone(UTC) + _WINDOW)
     kept: list[DiscoveryItem] = []
     seen: set[UUID] = set()
-    stacks: set[UUID] = set()
-    duplicate_groups: set[UUID] = set()
+    stacks: dict[UUID, int] = {}
+    duplicate_groups: dict[UUID, int] = {}
     duplicates = unexpected = unusable = outside = excluded = scanned = pages = 0
     stop_reason: DiscoveryStopReason = "complete"
     async for page in client.iter_search_pages(search_filter, size=_PAGE_SIZE, newest_first=True):
@@ -271,17 +282,35 @@ async def discover_month(
                     excluded += 1
                     continue
                 stack_id = asset.stack.id if asset.stack else None
-                if stack_id in stacks or asset.duplicate_id in duplicate_groups:
+                matches = {
+                    index
+                    for index in (
+                        stacks.get(stack_id) if stack_id is not None else None,
+                        duplicate_groups.get(asset.duplicate_id)
+                        if asset.duplicate_id is not None
+                        else None,
+                    )
+                    if index is not None
+                }
+                if matches:
                     duplicates += 1
-                    continue
-                if len(kept) == result_cap:
-                    stop_reason = "result_cap"
-                    continue
-                kept.append(_item(asset))
+                    if len(matches) != 1 or asset.id not in preferred_assets:
+                        continue
+                    (index,) = matches
+                    if kept[index].id in preferred_assets:
+                        continue
+                    # Keep a matching photo already in the run as the group representative.
+                    kept[index] = _item(asset)
+                else:
+                    if len(kept) == result_cap:
+                        stop_reason = "result_cap"
+                        continue
+                    index = len(kept)
+                    kept.append(_item(asset))
                 if stack_id is not None:
-                    stacks.add(stack_id)
+                    stacks[stack_id] = index
                 if asset.duplicate_id is not None:
-                    duplicate_groups.add(asset.duplicate_id)
+                    duplicate_groups[asset.duplicate_id] = index
 
         more = page.next_cursor is not None
         if more and len(kept) >= result_cap:

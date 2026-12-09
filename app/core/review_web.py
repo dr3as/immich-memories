@@ -3,11 +3,11 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 from urllib.parse import urlencode
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from sqlalchemy.engine import Engine
@@ -42,6 +42,8 @@ from app.services.review import (
     allows_thumbnail,
     delete_run,
     list_runs,
+    refresh_query,
+    refresh_run,
     rename_run,
     review_page,
     review_preview,
@@ -246,8 +248,42 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, "Saved search not found.", 404)
         return RedirectResponse("/searches", status_code=303)
 
+    @router.post("/searches/{run_id}/refresh")
+    async def refresh(request: Request, run_id: UUID, client: Immich) -> Response:
+        user_id = web.session(request).account.id
+        saved = await asyncio.to_thread(refresh_query, engine, user_id, run_id)
+        if saved is None:
+            return await review_error(request, "Saved search not found.", 404)
+        query, assets = saved
+        if client is None:
+            return await review_error(request, "Immich is unavailable.", 502)
+        try:
+            result = await discover_month(query, settings, client, engine, preferred_assets=assets)
+        except DiscoveryRangeError as error:
+            return await review_error(request, str(error), 422)
+        except ImmichIdentityError as error:
+            return await review_error(request, str(error), 503)
+        except ImmichError:
+            return await review_error(request, "Could not search Immich. Try again.", 502)
+        if result.truncated:
+            return await review_error(
+                request, "Refresh reached a search limit. The saved search is unchanged.", 409
+            )
+        counts = await asyncio.to_thread(refresh_run, engine, query, run_id, result)
+        if counts is None:
+            return await review_error(request, "Saved search not found.", 404)
+        return RedirectResponse(
+            f"/review?run_id={run_id}&added={counts.added}&removed={counts.removed}",
+            status_code=303,
+        )
+
     @router.get("/review")
-    async def review(request: Request, run_id: UUID | None = None) -> Response:
+    async def review(
+        request: Request,
+        run_id: UUID | None = None,
+        added: Annotated[int | None, Query(ge=0, le=10_000)] = None,
+        removed: Annotated[int | None, Query(ge=0, le=10_000)] = None,
+    ) -> Response:
         if run_id is None:
             return RedirectResponse("/searches", status_code=303)
         try:
@@ -283,6 +319,9 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
                 "view": view,
                 "url": lambda view, **options: _url(run_id, view, **options),
                 "max_search_name": MAX_SEARCH_NAME,
+                "refresh_summary": f"{added} new, {removed} removed"
+                if added is not None and removed is not None
+                else None,
                 "page_sizes": PAGE_SIZES,
                 "previous_year": previous_year,
                 "next_year": next_year,

@@ -262,6 +262,7 @@ _REVIEW = {
     ("GET", "/review"),
     ("GET", "/searches"),
     ("POST", "/searches/{run_id}/rename"),
+    ("POST", "/searches/{run_id}/refresh"),
     ("POST", "/searches/{run_id}/delete"),
     ("POST", "/review/selection"),
     ("GET", "/review/items/{asset_id}"),
@@ -1641,6 +1642,172 @@ def test_saved_search_rename_delete_and_owner_scope(
             current = await owner.get("/searches")
             assert run_id not in current.text and later in current.text
             _gallery_html(await owner.get(f"/review?run_id={later}"))
+
+    asyncio.run(run())
+
+
+def test_refresh_saved_search_merges_results_and_preserves_choices(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch)
+
+    def asset(number: int, minute: int, **fields: object) -> dict[str, object]:
+        capture = f"2024-01-01T00:{minute:02d}:00Z"
+        return {
+            **_gallery_asset(number),
+            "localDateTime": capture,
+            "fileCreatedAt": capture,
+            **fields,
+        }
+
+    dupe = str(UUID(int=99, version=4))
+    kept = asset(1, 1, duplicateId=dupe)
+    deselected = asset(2, 20)
+    removed = asset(3, 30)
+    untagged = asset(4, 40)
+    server.assets = [untagged, removed, deselected, kept]
+    near = asset(5, 2, isFavorite=True)
+    duplicate = asset(6, 3, duplicateId=dupe)
+    new_best = asset(7, 51, isFavorite=True)
+    new_other = asset(8, 50)
+
+    async def run() -> None:
+        async with _running(app) as owner, _client(app) as other:
+            assert (await _login(owner)).status_code == 303
+            assert (await _change(owner, _INITIAL, _CHANGED)).status_code == 303
+            assert (await _login(other, "Fixture", _NEXT)).status_code == 303
+            run_id = await _start_review(owner, moment_minutes="5")
+            url = f"/review?run_id={run_id}"
+            page = await owner.get(url)
+            assert len(server.searches) == 1
+            assert (await _selection(owner, page, "save", [str(kept["id"])])).status_code == 303
+            server.assets = [new_best, new_other, deselected, duplicate, near, kept]
+            # A changed people preference must not affect the stored query.
+            engine = create_database_engine(tmp_path)
+            try:
+                with engine.begin() as db:
+                    db.execute(selected_people.delete().where(selected_people.c.user_id == 1))
+            finally:
+                engine.dispose()
+
+            path = f"/searches/{run_id}/refresh"
+            assert (await owner.post(path, headers=_browser(page))).status_code == 403
+            other_page = await other.get("/searches")
+            _gallery_html(
+                await other.post(
+                    path, headers=_browser(other_page), data={"csrf_token": _csrf(other_page)}
+                ),
+                404,
+            )
+            assert len(server.searches) == 1
+
+            refreshed = await owner.post(
+                path, headers=_browser(page), data={"csrf_token": _csrf(page)}
+            )
+            assert refreshed.status_code == 303
+            current = await owner.get(refreshed.headers["location"])
+            _gallery_html(current)
+            assert current.url.params["run_id"] == run_id
+            assert len(server.searches) == 2 and server.searches[0] == server.searches[1]
+            assert "3 new, 2 removed" in current.text
+            assert set(_ids(current)) == {
+                str(photo["id"]) for photo in (kept, deselected, near, new_best, new_other)
+            }
+            assert set(_ids(await owner.get(f"{url}&filter=selected"))) == {
+                str(photo["id"]) for photo in (kept, new_best)
+            }
+            assert (await _selection(owner, page, "save", [str(kept["id"])])).status_code == 409
+            again = await owner.post(
+                path, headers=_browser(current), data={"csrf_token": _csrf(current)}
+            )
+            done = await owner.get(again.headers["location"])
+            assert "0 new, 0 removed" in done.text
+
+    asyncio.run(run())
+
+
+def test_refresh_limit_preserves_saved_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, server = _gallery_app(tmp_path, monkeypatch, discovery_max_results=2)
+    original = server.assets[:2]
+    server.assets = original
+
+    async def run() -> None:
+        async with _running(app) as owner:
+            await _login(owner)
+            await _change(owner, _INITIAL, _CHANGED)
+            run_id = await _start_review(owner)
+            path = f"/review?run_id={run_id}"
+            page = await owner.get(path)
+            server.assets = [_gallery_asset(70), *original]
+            response = await owner.post(
+                f"/searches/{run_id}/refresh",
+                headers=_browser(page),
+                data={"csrf_token": _csrf(page)},
+            )
+            _gallery_html(response, 409)
+            assert "Refresh reached a search limit" in response.text
+            assert _ids(await owner.get(path)) == [str(photo["id"]) for photo in original]
+
+    asyncio.run(run())
+
+
+def test_refresh_during_export_preserves_export_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("PIL")
+    from PIL import Image
+
+    app, server = _gallery_app(tmp_path, monkeypatch)
+    originals = server.assets[:2]
+    server.assets = originals
+    entered, release = asyncio.Event(), asyncio.Event()
+    downloaded: list[UUID] = []
+    image = BytesIO()
+    Image.new("RGB", (16, 16), "red").save(image, "PNG")
+
+    async def download(client: ImmichClient, asset_id: UUID, *, edited: bool) -> bytes:
+        downloaded.append(asset_id)
+        entered.set()
+        await release.wait()
+        return image.getvalue()
+
+    monkeypatch.setattr(ImmichClient, "download_original", download)
+
+    async def run() -> None:
+        async with asyncio.timeout(10), _running(app) as owner:
+            await _login(owner)
+            await _change(owner, _INITIAL, _CHANGED)
+            run_id = await _start_review(owner)
+            path = f"/review?run_id={run_id}"
+            page = await owner.get(path)
+            data = {"csrf_token": _csrf(page)}
+            queued = await owner.post(
+                "/exports",
+                headers=_browser(page),
+                data={**data, "run_id": run_id, "profile_id": "default"},
+            )
+            assert queued.status_code == 303
+            try:
+                await entered.wait()
+                replacement = _gallery_asset(70)
+                server.assets = [replacement]
+                refreshed = await owner.post(
+                    f"/searches/{run_id}/refresh", headers=_browser(page), data=data
+                )
+                assert refreshed.status_code == 303
+                assert _ids(await owner.get(path)) == [str(replacement["id"])]
+            finally:
+                release.set()
+            url = queued.headers["location"]
+            while 'http-equiv="refresh"' in (await owner.get(url)).text:
+                await asyncio.sleep(0.01)
+            assert downloaded == [UUID(str(photo["id"])) for photo in originals]
+            completed = await owner.get(url + "/download")
+            assert completed.status_code == 200
+            with ZipFile(BytesIO(completed.content)) as archive:
+                assert archive.namelist() == ["0001.jpg", "0002.jpg"]
 
     asyncio.run(run())
 

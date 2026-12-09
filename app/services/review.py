@@ -14,6 +14,7 @@ from sqlalchemy.sql import Select
 
 from app.database.schema import exclusions, review_items, review_runs
 from app.services.discovery import (
+    DiscoveryItem,
     DiscoveryQuery,
     DiscoveryResult,
     DiscoveryStopReason,
@@ -136,41 +137,114 @@ def store_run(engine: Engine, query: DiscoveryQuery, month: int, result: Discove
                 random_seed=uuid4(),
             )
         )
-        blocked = {
-            asset_id
-            for batch in batched((item.id for item in result.items), 250, strict=False)
-            for asset_id in db.scalars(
-                select(exclusions.c.asset_id).where(
-                    exclusions.c.user_id == query.user_id, exclusions.c.asset_id.in_(batch)
-                )
-            )
-        }
-        items = [item for item in result.items if item.id not in blocked]
-        keepers = moment_keepers(items, query.moment_minutes)
-        if items:
-            db.execute(
-                review_items.insert(),
-                [
-                    {
-                        "run_id": run_id,
-                        "asset_id": item.id,
-                        "position": position,
-                        "selected": item.id in keepers,
-                        "local_date_time": item.local_date_time.replace(tzinfo=None),
-                        "year": item.year,
-                        "width": item.width,
-                        "height": item.height,
-                        "people": [
-                            {"id": str(person.id), "name": person.name}
-                            for person in item.people
-                            if not person.is_hidden
-                        ],
-                    }
-                    for position, item in enumerate(items)
-                ],
-            )
+        items = _eligible_items(db, query.user_id, result)
+        _write_items(db, run_id, items, moment_keepers(items, query.moment_minutes))
 
     return run_id
+
+
+def _eligible_items(db: Connection, user_id: int, result: DiscoveryResult) -> list[DiscoveryItem]:
+    blocked = {
+        asset_id
+        for batch in batched((item.id for item in result.items), 250, strict=False)
+        for asset_id in db.scalars(
+            select(exclusions.c.asset_id).where(
+                exclusions.c.user_id == user_id, exclusions.c.asset_id.in_(batch)
+            )
+        )
+    }
+    return [item for item in result.items if item.id not in blocked]
+
+
+def _write_items(
+    db: Connection, run_id: UUID, items: list[DiscoveryItem], keepers: set[UUID]
+) -> None:
+    if items:
+        db.execute(
+            review_items.insert(),
+            [
+                {
+                    "run_id": run_id,
+                    "asset_id": item.id,
+                    "position": position,
+                    "selected": item.id in keepers,
+                    "local_date_time": item.local_date_time.replace(tzinfo=None),
+                    "year": item.year,
+                    "width": item.width,
+                    "height": item.height,
+                    "people": [
+                        {"id": str(person.id), "name": person.name}
+                        for person in item.people
+                        if not person.is_hidden
+                    ],
+                }
+                for position, item in enumerate(items)
+            ],
+        )
+
+
+def refresh_query(
+    engine: Engine, user_id: int, run_id: UUID
+) -> tuple[DiscoveryQuery, frozenset[UUID]] | None:
+    with engine.connect() as db:
+        db.exec_driver_sql("BEGIN")
+        row = (
+            db.execute(
+                select(
+                    review_runs.c.month,
+                    review_runs.c.start_year,
+                    review_runs.c.end_year,
+                    review_runs.c.exclude_current_year,
+                    review_runs.c.person_ids,
+                    review_runs.c.moment_minutes,
+                ).where(review_runs.c.id == run_id, review_runs.c.user_id == user_id)
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            return None
+        assets = frozenset(
+            db.scalars(select(review_items.c.asset_id).where(review_items.c.run_id == run_id))
+        )
+    fields = dict(row)
+    if fields["moment_minutes"] is None:
+        # The interval was not recorded before saved searches were introduced.
+        del fields["moment_minutes"]
+    return DiscoveryQuery.model_validate({"user_id": user_id, **fields}), assets
+
+
+@dataclass(frozen=True, slots=True)
+class RefreshCounts:
+    added: int
+    removed: int
+
+
+def refresh_run(
+    engine: Engine, query: DiscoveryQuery, run_id: UUID, result: DiscoveryResult
+) -> RefreshCounts | None:
+    if result.truncated:
+        raise ValueError("An incomplete search cannot refresh a saved run.")
+    with engine.begin() as db:
+        db.exec_driver_sql("BEGIN IMMEDIATE")
+        if owned_run(db, query.user_id, run_id) is None:
+            return None
+        in_run = review_items.c.run_id == run_id
+        existing = {
+            asset_id: selected
+            for asset_id, selected in db.execute(
+                select(review_items.c.asset_id, review_items.c.selected).where(in_run)
+            )
+        }
+        items = _eligible_items(db, query.user_id, result)
+        ids = {item.id for item in items}
+        keepers = moment_keepers(items, query.moment_minutes, existing=existing)
+        db.execute(review_items.delete().where(in_run))
+        _write_items(db, run_id, items, keepers)
+        db.execute(
+            review_runs.update().where(review_runs.c.id == run_id).values(stop_reason="complete")
+        )
+        return RefreshCounts(len(ids - existing.keys()), len(existing.keys() - ids))
 
 
 def _runs(
