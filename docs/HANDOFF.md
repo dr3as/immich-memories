@@ -95,6 +95,6 @@ asset UUIDs and fixed failure categories with each export. The export page and
 warning logs use those categories.
 
 `uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest`
-passed with 67 files formatted, 51 source files type checked, 264 tests passed,
+passed with 67 files formatted, 51 source files type checked, 264 tests passed in 76.23 seconds,
 one Chromium test deselected and one Starlette deprecation warning. The run
 used the cached environment and a local TestClient wakeup fixture.

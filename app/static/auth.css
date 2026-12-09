@@ -14,6 +14,7 @@ main:has(.review-layout) { max-width: 75rem; margin-block: 1rem; }
 .review-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr)); gap: 1rem; }
 .review-grid article { position: relative; min-width: 0; overflow-wrap: anywhere; }
 .review-grid article label::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.review-grid article input[type="checkbox"] { position: relative; z-index: 1; }
 .review-grid article a { position: relative; z-index: 1; display: inline-block; }
 .review-grid article p { margin-block: .25rem; }
 .review-grid img, .review-preview img { display: block; width: 100%; height: auto; }
