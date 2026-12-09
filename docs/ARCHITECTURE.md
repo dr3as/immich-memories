@@ -33,7 +33,7 @@ stores data it owns (settings, exclusions, profiles, export history, cached hash
 | Immich client | `app/services/immich.py` | HTTPX client, operation allowlist, retries, response models, version check |
 | People | `app/services/people.py`, `app/core/people_web.py` | List visible people, persist per-user choices and proxy authenticated raster thumbnails |
 | Discovery | `app/services/discovery.py` | Verify Immich identity, build widened month windows, filter cursor results with configurable result and derived scan/page limits, and apply per-user exclusions |
-| Review | `app/services/review.py`, `app/core/review_web.py` | Persist one expiring run per user, render bounded pages and previews, and proxy only assets in the active run |
+| Review | `app/services/review.py`, `app/core/review_web.py` | Persist owner-scoped searches and render bounded gallery pages and previews |
 | Exclusions | `app/services/exclusions.py` | Permanent exclusions keyed by user ID and asset UUID |
 | Duplicates | `app/services/duplicates.py` | Checksum grouping, perceptual hashes of thumbnails, similarity suggestions |
 | Image processing | `app/services/imaging.py` | Decode with limits, orient, convert to sRGB, resize (fit/fill/blur), baseline JPEG |
@@ -50,11 +50,12 @@ pages, filters, sort order and selection. Both capture date sorts use the
 recorded wall time. Random sort hashes each asset ID with the stored run
 seed. The seed persists across pages and changes on an explicit shuffle.
 
-The gallery shows 60 items per page. Page saves apply to the rendered slice
-after checking its run, sort and filter against the current data. Review
-runs expire after 24 hours and are removed during startup and session
-cleanup. Photo previews are fetched through the existing Immich client only when
-the authenticated user's current run contains the asset.
+The gallery defaults to 120 items per page. Page saves apply to the rendered
+slice after checking the owner, run ID, sort and filter. Saved searches retain
+their query settings, results and selections. Each user can keep up to 50.
+At the limit a new search replaces the oldest unnamed search, if one exists.
+Photo previews use the existing Immich client after the application verifies
+ownership and membership in the requested run or export failure list.
 
 ## Key design choices
 

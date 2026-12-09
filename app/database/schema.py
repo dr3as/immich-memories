@@ -179,6 +179,7 @@ export_jobs = sa.Table(
     sa.Column("processed", sa.Integer, nullable=False, server_default="0"),
     sa.Column("failed", sa.Integer, nullable=False, server_default="0"),
     sa.Column("failure", sa.String),
+    sa.Column("review_run_id", CanonicalUUID(), comment="Retained after search deletion"),
     sa.CheckConstraint(
         "total >= processed AND processed >= failed AND failed >= 0",
         name="ck_export_jobs_progress",
@@ -282,7 +283,9 @@ review_runs = sa.Table(
     sa.Column("stop_reason", sa.String, nullable=False),
     sa.Column("created_at", UTCDateTime(), nullable=False),
     sa.Column("random_seed", CanonicalUUID(), nullable=False),
-    sa.UniqueConstraint("user_id", name="uq_review_runs_user"),
+    sa.Column("name", sa.String),
+    sa.Column("moment_minutes", sa.Integer),
+    sa.CheckConstraint("moment_minutes IN (0, 1, 5, 15)", name="ck_review_runs_moments"),
     sa.CheckConstraint(
         "typeof(month) = 'integer' AND month BETWEEN 1 AND 12", name="ck_review_runs_month"
     ),
@@ -301,7 +304,7 @@ review_runs = sa.Table(
         "stop_reason IN ('complete', 'result_cap', 'scan_cap', 'page_cap')",
         name="ck_review_runs_stop_reason",
     ),
-    sa.Index("ix_review_runs_created_at", "created_at"),
+    sa.Index("ix_review_runs_owner_created", "user_id", "created_at"),
 )
 
 review_items = sa.Table(

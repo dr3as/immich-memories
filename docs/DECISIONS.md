@@ -293,7 +293,7 @@ database edits that introduce default credentials require a restart to detect.
 
 ## ADR-0019 – Persist one expiring review run per user
 
-- **Status:** Proposed
+- **Status:** Superseded by ADR-0021
 - **Context:** Paging, sorting and selection must preserve one search snapshot
   without repeating Immich discovery or exposing unrestricted asset previews.
 - **Decision:** Keep one review run per user in SQLite. A successful new
@@ -320,3 +320,17 @@ database edits that introduce default credentials require a restart to detect.
   to the single configured Immich account. No instance column is needed.
 - **Trade-offs:** Restoring permits future searches to return the photo.
   A successful exclusion removes it from the current review immediately.
+
+## ADR-0021 – Keep owner-scoped saved searches
+
+- **Status:** Proposed
+- **Decision:** Store up to 50 review runs per user. Search names are generated
+  from the query unless the owner supplies a custom name. A new search may
+  replace the oldest run without a custom name. If all 50 have custom names,
+  the user must delete one before creating another.
+- **Ownership:** Resolve gallery, preview and mutations against the run ID and
+  authenticated user. Exports snapshot their work at queue time and retain the
+  source UUID even when the search is deleted.
+- **Trade-offs:** Saved searches retain photo metadata longer. Owners can
+  remove a saved search directly, and deleting an account removes all its
+  searches. Database backups can retain earlier copies.

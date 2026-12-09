@@ -98,3 +98,24 @@ warning logs use those categories.
 passed with 67 files formatted, 51 source files type checked, 264 tests passed in 76.23 seconds,
 one Chromium test deselected and one Starlette deprecation warning. The run
 used the cached environment and a local TestClient wakeup fixture.
+
+## Saved searches (Refs #47)
+
+This branch changes the review service, review and export routes, and database
+schema. It builds on the gallery and export-failure changes in #46.
+
+Saved searches keep their original query, results and selections. Opening
+one uses its explicit owner-scoped run ID. At 50 searches per user a new
+search replaces the oldest one without a custom name. If all 50 are named,
+the form asks the user to delete one. Rename and delete require CSRF.
+
+Migration r0007 preserves existing runs and their items. The moment interval
+is shown as unrecorded for those runs, and older exports have no recorded
+source run. New exports retain their source UUID after the search is deleted.
+Their ZIP and failure details remain available until the existing export expiry.
+
+`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest`
+passed with 68 files formatted, 52 source files type checked, 267 tests
+passed in 58.58 seconds, one Chromium test deselected and one Starlette
+deprecation warning. The run used the cached environment and a local
+TestClient wakeup fixture.

@@ -5,14 +5,18 @@
 {% endblock %}
 {% block content %}
 <h1>Photo export</h1>
-<p><a href="/review">Back to review</a></p>
+{% if job and job.source_available %}
+<p><a href="/review?run_id={{ job.review_run_id }}">Back to review</a></p>
+{% else %}
+<p><a href="/searches">Saved searches</a></p>
+{% endif %}
 {% if job %}
 <p role="status">{{ job.status | capitalize }}. {{ job.processed }} of {{ job.total }} processed.</p>
 <p>{{ job.failed }} {{ 'photo' if job.failed == 1 else 'photos' }} failed.</p>
 {% if job.asset_failures %}
 <ul>
 {% for failure in job.asset_failures %}
-  <li><a href="/review/items/{{ failure.asset_id }}">Preview {{ failure.asset_id }}</a> · {{ failure.reason }}</li>
+  <li><a href="/review/items/{{ failure.asset_id }}?export_id={{ job.id }}{% if job.source_available %}&amp;run_id={{ job.review_run_id }}{% endif %}">Preview {{ failure.asset_id }}</a> · {{ failure.reason }}</li>
 {% endfor %}
 </ul>
 {% endif %}

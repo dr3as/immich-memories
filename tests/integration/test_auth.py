@@ -43,10 +43,11 @@ from app.database.schema import (
 )
 from app.main import create_app
 from app.services.connection import ConnectionReport
+from app.services.discovery import DiscoveryQuery, DiscoveryResult
 from app.services.exports import ExportManager
 from app.services.identity import require_immich_identity
 from app.services.immich import _CONCURRENCY, ImmichClient, ImmichError, ImmichUnavailableError
-from app.services.review import clean_expired_reviews
+from app.services.review import MAX_SAVED_SEARCHES, list_runs, rename_run, store_run
 
 _INITIAL = "admin"
 _CHANGED = "a much longer synthetic passphrase"
@@ -259,6 +260,9 @@ _REVIEW = {
     ("GET", "/search"),
     ("POST", "/search"),
     ("GET", "/review"),
+    ("GET", "/searches"),
+    ("POST", "/searches/{run_id}/rename"),
+    ("POST", "/searches/{run_id}/delete"),
     ("POST", "/review/selection"),
     ("GET", "/review/items/{asset_id}"),
     ("POST", "/review/items/{asset_id}"),
@@ -314,7 +318,8 @@ def test_route_inventory_and_deny_by_default(tmp_path: Path) -> None:
             path.replace("{person_id}", str(UUID(int=1)))
             .replace("{asset_id}", str(UUID(int=1)))
             .replace("{profile_id}", "1")
-            .replace("{job_id}", str(UUID(int=1))),
+            .replace("{job_id}", str(UUID(int=1)))
+            .replace("{run_id}", str(UUID(int=1))),
         )
         for method, path in _PRIVATE
     }
@@ -402,6 +407,7 @@ def test_review_and_export_posts_require_csrf(tmp_path: Path) -> None:
                 path = (
                     template.replace("{asset_id}", str(UUID(int=1)))
                     .replace("{job_id}", str(UUID(int=2)))
+                    .replace("{run_id}", str(UUID(int=3)))
                     .replace("{profile_id}", "1")
                 )
                 for data in ({}, {"csrf_token": "incorrect"}):
@@ -1546,6 +1552,14 @@ async def _search_gallery(client: httpx.AsyncClient, **overrides: str) -> httpx.
     )
 
 
+async def _start_review(client: httpx.AsyncClient, **options: str) -> str:
+    search = await _search_gallery(client, **options)
+    assert search.status_code == 303
+    location = httpx.URL(search.headers["location"])
+    assert location.path == "/review"
+    return location.params["run_id"]
+
+
 async def _selection(
     client: httpx.AsyncClient,
     page: httpx.Response,
@@ -1570,6 +1584,102 @@ async def _selection(
     )
 
 
+def test_saved_search_rename_delete_and_owner_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _gallery_app(tmp_path, monkeypatch)
+
+    async def run() -> None:
+        async with _running(app) as owner, _client(app) as other:
+            assert (await _login(owner)).status_code == 303
+            assert (await _change(owner, _INITIAL, _CHANGED)).status_code == 303
+            assert (await _login(other, "Fixture", _NEXT)).status_code == 303
+            run_id = await _start_review(owner, start_year="2020", moment_minutes="15")
+            review_path = f"/review?run_id={run_id}"
+            gallery = await owner.get(review_path)
+            assert "January, 2020\u20132024, 1 person" in gallery.text
+            assert "15 minutes" in gallery.text
+            yours = await other.get("/searches")
+            _gallery_html(yours)
+            assert run_id not in yours.text
+            _gallery_html(await other.get(review_path), 404)
+
+            for action in ("rename", "delete"):
+                path = f"/searches/{run_id}/{action}"
+                assert (await owner.post(path, headers=_browser(gallery))).status_code == 403
+                response = await other.post(
+                    path,
+                    headers=_browser(yours),
+                    data={"csrf_token": _csrf(yours), "name": "Other"},
+                )
+                _gallery_html(response, 404)
+
+            rename_path = f"/searches/{run_id}/rename"
+            renamed = await owner.post(
+                rename_path,
+                headers=_browser(gallery),
+                data={"csrf_token": _csrf(gallery), "name": "   Winter <photos>   "},
+            )
+            assert renamed.status_code == 303 and renamed.headers["location"] == review_path
+            named = await owner.get("/searches")
+            assert "Winter &lt;photos&gt;" in named.text and review_path in named.text
+            too_long = await owner.post(
+                rename_path,
+                headers=_browser(gallery),
+                data={"csrf_token": _csrf(gallery), "name": "a" * 101},
+            )
+            _gallery_html(too_long, 422)
+
+            later = await _start_review(owner, month="2")
+            deleted = await owner.post(
+                f"/searches/{run_id}/delete",
+                headers=_browser(gallery),
+                data={"csrf_token": _csrf(gallery)},
+            )
+            assert deleted.status_code == 303 and deleted.headers["location"] == "/searches"
+            _gallery_html(await owner.get(review_path), 404)
+            current = await owner.get("/searches")
+            assert run_id not in current.text and later in current.text
+            _gallery_html(await owner.get(f"/review?run_id={later}"))
+
+    asyncio.run(run())
+
+
+def test_saved_search_cap_evicts_only_oldest_unnamed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app, _ = _gallery_app(tmp_path, monkeypatch)
+    engine = create_database_engine(tmp_path)
+    query = DiscoveryQuery(user_id=1, person_ids=(_PERSON_IDS[0],), month=1)
+    result = DiscoveryResult()
+
+    async def run() -> None:
+        async with _running(app) as owner:
+            assert (await _login(owner)).status_code == 303
+            assert (await _change(owner, _INITIAL, _CHANGED)).status_code == 303
+            ids = [store_run(engine, query, 1, result) for _ in range(MAX_SAVED_SEARCHES)]
+            assert rename_run(engine, 1, ids[0], "Keep oldest")
+            other_id = store_run(engine, query.model_copy(update={"user_id": 2}), 1, result)
+            added = UUID(await _start_review(owner))
+            current = list_runs(engine, 1)
+            assert len(current) == MAX_SAVED_SEARCHES
+            assert {search.id for search in current} == set(ids) - {ids[1]} | {added}
+            assert [search.id for search in list_runs(engine, 2)] == [other_id]
+            for search in current:
+                assert rename_run(engine, 1, search.id, search.name)
+            refused = await _search_gallery(owner)
+            _gallery_html(refused, 409)
+            assert "Delete one before searching again." in refused.text
+            assert {search.id for search in list_runs(engine, 1)} == {
+                search.id for search in current
+            }
+
+    try:
+        asyncio.run(run())
+    finally:
+        engine.dispose()
+
+
 def test_review_paging_selection_sort_preview_and_user_isolation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1580,10 +1690,9 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
             await _login(other, "Fixture", _NEXT)
-            search = await _search_gallery(user)
-            assert search.status_code == 303 and search.headers["location"] == "/review"
-            page1 = await user.get("/review?per_page=60")
-            page2 = await user.get("/review?page=2&per_page=60")
+            user_run = await _start_review(user)
+            page1 = await user.get(f"/review?run_id={user_run}&per_page=60")
+            page2 = await user.get(f"/review?run_id={user_run}&page=2&per_page=60")
             _gallery_html(page1)
             _gallery_html(page2)
             assert "63 of 63 selected" in page1.text and "Page 1 of 2" in page1.text
@@ -1592,12 +1701,15 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             ids1, ids2 = _ids(page1), _ids(page2)
             assert len(ids1) == 60 and len(ids2) == 3 and not set(ids1) & set(ids2)
             assert (await _selection(user, page1, "save", ids1[1:])).status_code == 303
-            assert "62 of 63 selected" in (await user.get("/review?page=2&per_page=60")).text
-            deselected = await user.get("/review?filter=deselected&sort=oldest")
+            assert (
+                "62 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&page=2&per_page=60")).text
+            )
+            deselected = await user.get(f"/review?run_id={user_run}&filter=deselected&sort=oldest")
             assert "1 shown by filter" in deselected.text and _ids(deselected) == ids1[:1]
-            ordered = await user.get("/review?sort=oldest&filter=selected")
+            ordered = await user.get(f"/review?run_id={user_run}&sort=oldest&filter=selected")
             assert _ids(ordered)[0] == ids2[-1] and "62 shown by filter" in ordered.text
-            item_url = f"/review/items/{ids1[1]}?sort=newest&filter=selected"
+            item_url = f"/review/items/{ids1[1]}?run_id={user_run}&sort=newest&filter=selected"
             peek = await user.get(item_url)
             _gallery_html(peek)
             assert "size=preview" in peek.text and 'rel="next"' in peek.text
@@ -1606,10 +1718,12 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             following = await user.get(next_path[1].replace("&amp;", "&"))
             assert 'rel="prev"' in following.text
 
-            _gallery_html(await other.get("/review"), 404)
+            _gallery_html(await other.get(f"/review?run_id={user_run}"), 404)
             _gallery_html(await other.get(item_url), 404)
             upstream = list(server.calls)
-            assert (await other.get(f"/review/items/{ids1[1]}/thumbnail")).status_code == 404
+            assert (
+                await other.get(f"/review/items/{ids1[1]}/thumbnail?run_id={user_run}")
+            ).status_code == 404
             assert server.calls == upstream
             other_search = await other.get("/search")
             forge = await other.post(
@@ -1626,19 +1740,28 @@ def test_review_paging_selection_sort_preview_and_user_isolation(
             _gallery_html(forge, 404)
             forward_forged = await _selection(user, page2, "save", [ids1[0]])
             _gallery_html(forward_forged, 409)
-            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
+            assert (
+                "62 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&per_page=60")).text
+            )
             assert (await _selection(user, page2, "deselect_all")).status_code == 303
-            assert "0 of 63 selected" in (await user.get("/review?filter=selected")).text
+            assert (
+                "0 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&filter=selected")).text
+            )
             assert (await _selection(user, page2, "select_all")).status_code == 303
-            assert "63 of 63 selected" in (await user.get("/review?per_page=60")).text
+            assert (
+                "63 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&per_page=60")).text
+            )
             assert len(server.searches) == 1
-            _gallery_html(await user.get("/review?sort=custom"), 422)
+            _gallery_html(await user.get(f"/review?run_id={user_run}&sort=custom"), 422)
             assert (await user.post("/review/selection")).status_code == 403
 
     asyncio.run(run())
 
 
-def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
+def test_review_shuffle_thumbnail_hardening_and_retention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     app, server = _gallery_app(tmp_path, monkeypatch, immich_max_download_bytes=len(_PNG))
@@ -1650,25 +1773,29 @@ def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
         async with _running(app) as user:
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
-            assert (await _search_gallery(user)).status_code == 303
-            random1 = await user.get("/review?per_page=60&sort=random")
-            random2 = await user.get("/review?per_page=60&sort=random&page=2")
+            user_run = await _start_review(user)
+            random1 = await user.get(f"/review?run_id={user_run}&per_page=60&sort=random")
+            random2 = await user.get(f"/review?run_id={user_run}&per_page=60&sort=random&page=2")
             original = _ids(random1) + _ids(random2)
             assert len(set(original)) == 63
-            assert _ids(await user.get("/review?per_page=60&sort=random")) == _ids(random1)
-            assert _ids(await user.get("/review?per_page=60&sort=random&page=2")) == _ids(random2)
+            assert _ids(
+                await user.get(f"/review?run_id={user_run}&per_page=60&sort=random")
+            ) == _ids(random1)
+            assert _ids(
+                await user.get(f"/review?run_id={user_run}&per_page=60&sort=random&page=2")
+            ) == _ids(random2)
             assert (await _selection(user, random1, "shuffle")).status_code == 303
-            shuffled = _ids(await user.get("/review?per_page=60&sort=random")) + _ids(
-                await user.get("/review?per_page=60&sort=random&page=2")
-            )
+            shuffled = _ids(
+                await user.get(f"/review?run_id={user_run}&per_page=60&sort=random")
+            ) + _ids(await user.get(f"/review?run_id={user_run}&per_page=60&sort=random&page=2"))
             assert shuffled != original and set(shuffled) == set(original)
             calls = list(server.calls)
             assert (await user.get(f"/review/items/{_PERSON_IDS[0]}/thumbnail")).status_code == 404
             assert (await user.get("/review/items/invalid/thumbnail")).status_code == 422
             assert server.calls == calls
 
-            url = f"/review/items/{original[0]}/thumbnail"
-            image = await user.get(url + "?size=preview")
+            url = f"/review/items/{original[0]}/thumbnail?run_id={user_run}"
+            image = await user.get(url + "&size=preview")
             assert image.status_code == 200 and image.content == _PNG
             assert image.headers["content-type"] == "image/png"
             assert image.headers["cache-control"] == "private, max-age=300"
@@ -1681,22 +1808,22 @@ def test_review_shuffle_thumbnail_hardening_replacement_and_expiry(
             server.media = _PNG + b"x"
             assert (await user.get(url)).status_code == 502
             server.assets = [_gallery_asset(200)]
-            assert (await _search_gallery(user)).status_code == 303
+            second_run = await _start_review(user)
             calls = list(server.calls)
-            assert (await user.get(url)).status_code == 404 and server.calls == calls
-            _gallery_html(await _selection(user, random1, "deselect_all"), 404)
+            assert (await user.get(url.replace(user_run, second_run))).status_code == 404
+            assert server.calls == calls
+            assert (await _selection(user, random1, "deselect_all")).status_code == 303
 
             with engine.begin() as db:
-                assert db.scalar(sa.select(sa.func.count()).select_from(review_runs)) == 1
-                assert db.scalar(sa.select(sa.func.count()).select_from(review_items)) == 1
+                assert db.scalar(sa.select(sa.func.count()).select_from(review_runs)) == 2
+                assert db.scalar(sa.select(sa.func.count()).select_from(review_items)) == 64
                 db.execute(
                     review_runs.update().values(created_at=datetime.now(UTC) - timedelta(hours=25))
                 )
-            _gallery_html(await user.get("/review"), 404)
-            clean_expired_reviews(engine)
-            with engine.connect() as db:
-                assert db.scalar(sa.select(review_runs.c.id)) is None
-                assert db.scalar(sa.select(review_items.c.asset_id)) is None
+            earlier = await user.get(f"/review?run_id={user_run}")
+            _gallery_html(earlier)
+            assert "0 of 63 selected" in earlier.text
+            _gallery_html(await user.get(f"/review?run_id={second_run}"))
 
     try:
         asyncio.run(run())
@@ -1729,8 +1856,8 @@ def test_search_html_errors_and_result_cap_message(
             _gallery_html(await _search_gallery(user), 503)
             server.people.account = _DIRECTORY_ACCOUNT
             server.search_status = 200
-            assert (await _search_gallery(user)).status_code == 303
-            page = await user.get("/review")
+            user_run = await _start_review(user)
+            page = await user.get(f"/review?run_id={user_run}")
             _gallery_html(page)
             assert "Showing the newest 1 matching photo." in page.text
 
@@ -1746,8 +1873,8 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
         async with _running(app) as user:
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
-            assert (await _search_gallery(user)).status_code == 303
-            page = await user.get("/review?per_page=60")
+            user_run = await _start_review(user)
+            page = await user.get(f"/review?run_id={user_run}&per_page=60")
             assert 'name="goto_page" value="2">Next page</button>' in page.text
             assert "Save changes before opening a preview." in page.text
             ids = _ids(page)
@@ -1764,7 +1891,10 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
                 user, page, "apply_view", [], target_sort="wrong", target_filter="deselected"
             )
             _gallery_html(invalid, 422)
-            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
+            assert (
+                "62 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&per_page=60")).text
+            )
             applied = await _selection(
                 user,
                 page,
@@ -1780,14 +1910,17 @@ def test_review_navigation_saves_page_and_validates_the_current_view(
             assert "61 of 63 selected" in filtered.text and "2 shown by filter" in filtered.text
             assert set(_ids(filtered)) == set(ids[:2])
 
-            stale = await user.get("/review?filter=selected")
+            stale = await user.get(f"/review?run_id={user_run}&filter=selected")
             updated = await _selection(user, filtered, "save", [ids[0]])
             assert updated.status_code == 303
             refused = await _selection(user, stale, "", [], goto_page="2")
             _gallery_html(refused, 409)
-            assert "62 of 63 selected" in (await user.get("/review?per_page=60")).text
+            assert (
+                "62 of 63 selected"
+                in (await user.get(f"/review?run_id={user_run}&per_page=60")).text
+            )
 
-            page = await user.get("/review?per_page=60")
+            page = await user.get(f"/review?run_id={user_run}&per_page=60")
             oversized = await _selection(
                 user, page, "save", [asset for asset in ids if asset != ids[1]], goto_page="10000"
             )
@@ -1818,10 +1951,10 @@ def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
             await _login(other, "Fixture", _NEXT)
-            assert (await _search_gallery(user)).status_code == 303
-            gallery = await user.get("/review?filter=selected")
+            user_run = await _start_review(user)
+            gallery = await user.get(f"/review?run_id={user_run}&filter=selected")
             asset = _ids(gallery)[0]
-            target = f"/review/items/{asset}?filter=selected&sort=newest&page=1"
+            target = f"/review/items/{asset}?run_id={user_run}&filter=selected&sort=newest&page=1"
             preview = await user.get(target)
             _gallery_html(preview)
             data = {
@@ -1838,11 +1971,11 @@ def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
             _gallery_html(same)
             assert same.url.params["filter"] == "selected"
             assert "Select this photo" in same.text and 'rel="next"' in same.text
-            assert len(_ids(await user.get("/review?filter=deselected"))) == 1
+            assert len(_ids(await user.get(f"/review?run_id={user_run}&filter=deselected"))) == 1
 
             server.assets = [_gallery_asset(200)]
-            assert (await _search_gallery(other)).status_code == 303
-            other_page = await other.get("/review")
+            other_run = await _start_review(other)
+            other_page = await other.get(f"/review?run_id={other_run}")
             calls = list(server.calls)
             forged = await other.post(
                 target,
@@ -1855,7 +1988,7 @@ def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
             )
             _gallery_html(forged, 404)
             assert server.calls == calls
-            assert len(_ids(await user.get("/review?filter=deselected"))) == 1
+            assert len(_ids(await user.get(f"/review?run_id={user_run}&filter=deselected"))) == 1
 
             retoggle = await user.post(
                 str(same.url),
@@ -1863,7 +1996,7 @@ def test_preview_selection_toggle_stays_on_preview_and_rejects_foreign_asset(
                 data={**data, "csrf_token": _csrf(same), "action": "select"},
             )
             assert retoggle.status_code == 303
-            assert "63 of 63 selected" in (await user.get("/review")).text
+            assert "63 of 63 selected" in (await user.get(f"/review?run_id={user_run}")).text
 
     asyncio.run(run())
 
@@ -1878,18 +2011,18 @@ def test_permanent_exclusion_restore_and_owner_scope(
             await _login(first)
             await _change(first, _INITIAL, _CHANGED)
             await _login(other, "Fixture", _NEXT)
-            assert (await _search_gallery(first)).status_code == 303
-            page = await first.get("/review")
+            first_run = await _start_review(first)
+            page = await first.get(f"/review?run_id={first_run}")
             asset = _ids(page)[0]
-            preview = await first.get(f"/review/items/{asset}")
+            preview = await first.get(f"/review/items/{asset}?run_id={first_run}")
             response = await first.post(
                 f"/review/items/{asset}/exclude",
                 headers=_browser(preview),
                 data={"csrf_token": _csrf(preview), "run_id": _ids(preview, "run_id")[0]},
             )
             assert response.status_code == 303
-            assert (await _search_gallery(first)).status_code == 303
-            assert asset not in _ids(await first.get("/review"))
+            first_run = await _start_review(first)
+            assert asset not in _ids(await first.get(f"/review?run_id={first_run}"))
             manage = await first.get("/exclusions")
             assert asset in manage.text
             assert (await first.get(f"/review/items/{asset}/thumbnail")).status_code == 200
@@ -1903,8 +2036,8 @@ def test_permanent_exclusion_restore_and_owner_scope(
             assert (
                 await first.post(path, headers=_browser(manage), data={"csrf_token": _csrf(manage)})
             ).status_code == 303
-            assert (await _search_gallery(first)).status_code == 303
-            assert asset in _ids(await first.get("/review"))
+            first_run = await _start_review(first)
+            assert asset in _ids(await first.get(f"/review?run_id={first_run}"))
 
     asyncio.run(run())
 
@@ -1994,8 +2127,8 @@ def test_export_zip_progress_and_owner_scope(
             await _login(owner)
             await _change(owner, _INITIAL, _CHANGED)
             await _login(other, "Fixture", _NEXT)
-            assert (await _search_gallery(owner)).status_code == 303
-            gallery = await owner.get("/review")
+            owner_run = await _start_review(owner)
+            gallery = await owner.get(f"/review?run_id={owner_run}")
             queued = await owner.post(
                 "/exports",
                 headers=_browser(gallery),
@@ -2025,11 +2158,27 @@ def test_export_zip_progress_and_owner_scope(
                 assert "1 photo failed" in job.text and "decode_failed" in job.text
                 assert f"Export asset {failed_id} failed: decode_failed" in caplog.text
                 assert "synthetic private invalid image" not in caplog.text + job.text
-                assert f'href="/review/items/{failed_id}"' in job.text
-                _gallery_html(await owner.get(f"/review/items/{failed_id}"))
+                export_id = url.rsplit("/", 1)[-1]
+                preview_url = f"/review/items/{failed_id}?export_id={export_id}"
+                assert f'href="{preview_url}&amp;run_id={owner_run}"' in job.text
+                _gallery_html(await owner.get(f"/review/items/{failed_id}?run_id={owner_run}"))
                 assert failed_id not in (await other.get(url)).text
             else:
                 assert "0 photos failed" in job.text
+            deleted = await owner.post(
+                f"/searches/{owner_run}/delete",
+                headers=_browser(gallery),
+                data={"csrf_token": _csrf(gallery)},
+            )
+            assert deleted.status_code == 303
+            _gallery_html(await owner.get(f"/review?run_id={owner_run}"), 404)
+            if fail_one:
+                summary = await owner.get(url)
+                assert f'href="{preview_url}"' in summary.text
+                fallback = await owner.get(preview_url)
+                _gallery_html(fallback)
+                assert f"export_id={export_id}" in fallback.text
+                _gallery_html(await other.get(preview_url), 404)
             download = await owner.get(url + "/download")
             assert download.status_code == 200
             _gallery_html(await other.get(url + "/download"), 404)
@@ -2052,6 +2201,9 @@ def test_export_zip_progress_and_owner_scope(
                         assert photo.size == (2560, 1440)
             with engine.begin() as db:
                 job_id = UUID(url.rsplit("/", 1)[-1])
+                assert db.scalar(
+                    sa.select(export_jobs.c.review_run_id).where(export_jobs.c.id == job_id)
+                ) == UUID(owner_run)
                 db.execute(
                     export_jobs.update()
                     .where(export_jobs.c.id == job_id)
@@ -2089,8 +2241,8 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             assert (await _login(owner)).status_code == 303
             assert (await _change(owner, _INITIAL, _CHANGED)).status_code == 303
             assert (await _login(other, "Fixture", _NEXT)).status_code == 303
-            assert (await _search_gallery(owner)).status_code == 303
-            gallery = await owner.get("/review")
+            owner_run = await _start_review(owner)
+            gallery = await owner.get(f"/review?run_id={owner_run}")
             queued = await owner.post(
                 "/exports",
                 headers=_browser(gallery),
@@ -2106,6 +2258,14 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             page = await owner.get(url)
             assert f'action="{url}/cancel"' in page.text
             assert "Running." in page.text
+            assert (
+                await owner.post(
+                    f"/searches/{owner_run}/delete",
+                    headers=_browser(gallery),
+                    data={"csrf_token": _csrf(gallery)},
+                )
+            ).status_code == 303
+            assert "Running." in (await owner.get(url)).text
             directory = tmp_path / "exports"
             job_id = UUID(url.rsplit("/", 1)[-1])
             assert (directory / f"{job_id}.part").is_file()
@@ -2221,17 +2381,20 @@ def test_review_moments_are_deselected_and_can_be_selected_again(
             await _change(user, _INITIAL, _CHANGED)
             assert (await _search_gallery(user, moment_minutes="2")).status_code == 422
             assert not server.searches
-            assert (await _search_gallery(user, moment_minutes="5")).status_code == 303
-            page = await user.get("/review")
+            user_run = await _start_review(user, moment_minutes="5")
+            page = await user.get(f"/review?run_id={user_run}")
             assert len(_ids(page)) == 63
             assert "1 of 63 selected" in page.text
             favorite = str(server.assets[2]["id"])
             another = str(server.assets[1]["id"])
-            assert _ids(await user.get("/review?filter=selected")) == [favorite]
+            assert _ids(await user.get(f"/review?run_id={user_run}&filter=selected")) == [favorite]
             assert (await _selection(user, page, "save", [favorite, another])).status_code == 303
-            assert set(_ids(await user.get("/review?filter=selected"))) == {favorite, another}
-            assert (await _search_gallery(user, moment_minutes="0")).status_code == 303
-            assert "63 of 63 selected" in (await user.get("/review")).text
+            assert set(_ids(await user.get(f"/review?run_id={user_run}&filter=selected"))) == {
+                favorite,
+                another,
+            }
+            user_run = await _start_review(user, moment_minutes="0")
+            assert "63 of 63 selected" in (await user.get(f"/review?run_id={user_run}")).text
 
     asyncio.run(run())
 
@@ -2248,13 +2411,13 @@ def test_review_year_and_page_size_navigation(
         async with _running(app) as user:
             await _login(user)
             await _change(user, _INITIAL, _CHANGED)
-            assert (await _search_gallery(user, start_year="2020")).status_code == 303
-            page = await user.get("/review")
+            user_run = await _start_review(user, start_year="2020")
+            page = await user.get(f"/review?run_id={user_run}")
             assert len(_ids(page)) == 64
             assert "2020 (1/1)" in page.text and "2024 (63/63)" in page.text
             assert 'value="120" selected' in page.text
-            assert (await user.get("/review?year=2021")).status_code == 422
-            assert (await user.get("/review?per_page=61")).status_code == 422
+            assert (await user.get(f"/review?run_id={user_run}&year=2021")).status_code == 422
+            assert (await user.get(f"/review?run_id={user_run}&per_page=61")).status_code == 422
 
             invalid = await _selection(user, page, "", goto_year="2021")
             assert invalid.status_code == 422
@@ -2291,7 +2454,9 @@ def test_review_year_and_page_size_navigation(
             last = await user.get(next_page.headers["location"])
             assert len(_ids(last)) == 1 and _ids(last)[0] not in first
 
-            other_year = await user.get("/review?year=2020&filter=selected&per_page=60")
+            other_year = await user.get(
+                f"/review?run_id={user_run}&year=2020&filter=selected&per_page=60"
+            )
             assert _ids(other_year) == [str(older["id"])]
             assert ">Next year</button>" in other_year.text
             wrong_year = await _selection(

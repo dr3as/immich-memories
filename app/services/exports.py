@@ -16,12 +16,18 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
 
 from app.config import Settings
-from app.database.schema import export_asset_failures, export_jobs, export_profiles, review_items
+from app.database.schema import (
+    export_asset_failures,
+    export_jobs,
+    export_profiles,
+    review_items,
+    review_runs,
+)
 from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.imaging import ImageProcessingError, MetadataChoices, process_jpeg
 from app.services.immich import ImmichClient, ImmichError, ImmichResponseTooLargeError
 from app.services.profiles import DEFAULT_PROFILE, Profile, metadata_choices, owned_profile
-from app.services.review import _active_run
+from app.services.review import owned_run
 
 _ACTIVE = ("queued", "running")
 _TTL = timedelta(hours=24)
@@ -63,6 +69,8 @@ class ExportInfo:
     processed: int
     failed: int
     failure: str | None
+    review_run_id: UUID | None
+    source_available: bool
     asset_failures: tuple[AssetFailure, ...]
 
     @property
@@ -95,8 +103,8 @@ def _prepare(
     now = datetime.now(UTC)
     with engine.begin() as db:
         db.exec_driver_sql("BEGIN IMMEDIATE")
-        run = _active_run(db, user_id)
-        if run is None or run.id != run_id:
+        run = owned_run(db, user_id, run_id)
+        if run is None:
             raise ExportRequestError("This review run is unavailable.")
         active = db.scalar(
             select(export_jobs.c.id)
@@ -139,6 +147,7 @@ def _prepare(
             export_jobs.insert().values(
                 id=job_id,
                 created_by=user_id,
+                review_run_id=run_id,
                 total=len(assets),
                 created_at=now,
                 expires_at=now + _TTL,
@@ -146,6 +155,23 @@ def _prepare(
             )
         )
         return _Plan(job_id, tuple(assets), profile, metadata)
+
+
+def allows_failure_preview(engine: Engine, user_id: int, job_id: UUID, asset_id: UUID) -> bool:
+    with engine.connect() as db:
+        return (
+            db.scalar(
+                select(export_asset_failures.c.asset_id)
+                .join(export_jobs, export_jobs.c.id == export_asset_failures.c.job_id)
+                .where(
+                    export_jobs.c.id == job_id,
+                    export_jobs.c.created_by == user_id,
+                    export_jobs.c.expires_at > datetime.now(UTC),
+                    export_asset_failures.c.asset_id == asset_id,
+                )
+            )
+            is not None
+        )
 
 
 class ExportManager:
@@ -231,6 +257,14 @@ class ExportManager:
                     export_jobs.c.processed,
                     export_jobs.c.failed,
                     export_jobs.c.failure,
+                    export_jobs.c.review_run_id,
+                    select(review_runs.c.id)
+                    .where(
+                        review_runs.c.id == export_jobs.c.review_run_id,
+                        review_runs.c.user_id == user_id,
+                    )
+                    .exists()
+                    .label("source_available"),
                 ).where(
                     export_jobs.c.id == job_id,
                     export_jobs.c.created_by == user_id,
@@ -247,7 +281,17 @@ class ExportManager:
                     .order_by(export_asset_failures.c.asset_id)
                 )
             )
-        return ExportInfo(*row, asset_failures=failures)
+        return ExportInfo(
+            row.id,
+            row.status,
+            row.total,
+            row.processed,
+            row.failed,
+            row.failure,
+            row.review_run_id,
+            row.source_available,
+            failures,
+        )
 
     def cancel(self, user_id: int, job_id: UUID) -> bool:
         with self.engine.begin() as db:

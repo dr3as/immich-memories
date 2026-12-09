@@ -2,7 +2,7 @@
 {% block title %}Search photos · Immich Memories{% endblock %}
 {% block content %}
 <h1>Search photos</h1>
-<p><a href="/">Home</a></p>
+<p><a href="/">Home</a> · <a href="/searches">Saved searches</a></p>
 {% if count %}
   <p>{{ count }} saved {{ "person" if count == 1 else "people" }} selected. <a href="/people">Change people</a>.</p>
 {% else %}
