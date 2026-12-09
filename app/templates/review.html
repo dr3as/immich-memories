@@ -5,6 +5,11 @@
   <h1>Review photos</h1>
   <p><a href="/searches">Saved searches</a> · <a href="/search">New search</a></p>
   <h2>{{ page.run.name }}</h2>
+  {% if refresh_summary %}<p role="status">{{ refresh_summary }}</p>{% endif %}
+  <form method="post" action="/searches/{{ page.run.id }}/refresh">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Refresh</button>
+  </form>
   <details>
     <summary>Search settings</summary>
     <dl>
