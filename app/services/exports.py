@@ -16,10 +16,10 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
 
 from app.config import Settings
-from app.database.schema import export_jobs, export_profiles, review_items
+from app.database.schema import export_asset_failures, export_jobs, export_profiles, review_items
 from app.services.identity import ImmichIdentityError, require_immich_identity
 from app.services.imaging import ImageProcessingError, MetadataChoices, process_jpeg
-from app.services.immich import ImmichClient, ImmichError
+from app.services.immich import ImmichClient, ImmichError, ImmichResponseTooLargeError
 from app.services.profiles import DEFAULT_PROFILE, Profile, metadata_choices, owned_profile
 from app.services.review import _active_run
 
@@ -50,6 +50,12 @@ class _Plan:
 
 
 @dataclass(frozen=True, slots=True)
+class AssetFailure:
+    asset_id: UUID
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
 class ExportInfo:
     id: UUID
     status: str
@@ -57,6 +63,7 @@ class ExportInfo:
     processed: int
     failed: int
     failure: str | None
+    asset_failures: tuple[AssetFailure, ...]
 
     @property
     def active(self) -> bool:
@@ -230,7 +237,17 @@ class ExportManager:
                     export_jobs.c.expires_at > datetime.now(UTC),
                 )
             ).first()
-        return ExportInfo(*row) if row is not None else None
+            if row is None:
+                return None
+            failures = tuple(
+                AssetFailure(asset_id, reason)
+                for asset_id, reason in db.execute(
+                    select(export_asset_failures.c.asset_id, export_asset_failures.c.reason)
+                    .where(export_asset_failures.c.job_id == job_id)
+                    .order_by(export_asset_failures.c.asset_id)
+                )
+            )
+        return ExportInfo(*row, asset_failures=failures)
 
     def cancel(self, user_id: int, job_id: UUID) -> bool:
         with self.engine.begin() as db:
@@ -296,7 +313,9 @@ class ExportManager:
                 os.close(fd)
             raise
 
-    def _progress(self, job_id: UUID, processed: int, failed: int) -> None:
+    def _progress(
+        self, job_id: UUID, processed: int, failed: int, asset_failure: AssetFailure | None
+    ) -> None:
         with self.engine.begin() as db:
             changed = db.scalar(
                 export_jobs.update()
@@ -310,6 +329,10 @@ class ExportManager:
             )
             if changed is None:
                 raise _StoppedError
+            if asset_failure is not None:
+                db.execute(
+                    export_asset_failures.insert().values(job_id=job_id, **asdict(asset_failure))
+                )
 
     def _finish(self, job_id: UUID) -> None:
         now = datetime.now(UTC)
@@ -344,7 +367,7 @@ class ExportManager:
             async with self._slots:
                 with self._begin(plan.id) as stream:
                     await require_immich_identity(client, self.engine)
-                    self._progress(plan.id, 0, 0)
+                    self._progress(plan.id, 0, 0, None)
                     await self._write(client, plan, stream)
                     if stream.tell() > self._limit:
                         raise _ByteLimitError
@@ -367,6 +390,7 @@ class ExportManager:
         written = failed = 0
         with ZipFile(stream, "w", compression=ZIP_STORED) as archive:
             for processed, asset_id in enumerate(plan.assets, start=1):
+                asset_failure = None
                 try:
                     source = await client.download_original(
                         asset_id, edited=plan.profile.prefer_edited
@@ -378,14 +402,21 @@ class ExportManager:
                         plan.metadata,
                         max_pixels=self._pixels,
                     )
-                except (ImmichError, ImageProcessingError):
-                    failed += 1
+                except ImmichResponseTooLargeError:
+                    asset_failure = AssetFailure(asset_id, "too_large")
+                except ImmichError:
+                    asset_failure = AssetFailure(asset_id, "download_failed")
+                except ImageProcessingError as exc:
+                    asset_failure = AssetFailure(asset_id, exc.reason)
                 else:
                     # Reserve local/central entry headers, ZIP64 extras and the trailer.
                     if stream.tell() + len(jpeg) + (written + 1) * 256 + 256 > self._limit:
                         raise _ByteLimitError
                     written += 1
                     archive.writestr(f"{written:04d}.jpg", jpeg)
-                self._progress(plan.id, processed, failed)
+                if asset_failure is not None:
+                    failed += 1
+                    _logger.warning("Export asset %s failed: %s", asset_id, asset_failure.reason)
+                self._progress(plan.id, processed, failed, asset_failure)
         if written == 0:
             raise ImageProcessingError("No selected photos could be exported.")

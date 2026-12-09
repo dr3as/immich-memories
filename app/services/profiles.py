@@ -38,7 +38,7 @@ class Profile(BaseModel):
         )
 
 
-DEFAULT_PROFILE = Profile(name="1920\u00d71080 Fit", width=1920, height=1080)
+DEFAULT_PROFILE = Profile(name="2560\u00d71440 Fit", width=2560, height=1440)
 
 
 def _profile(values: dict[str, object]) -> Profile:

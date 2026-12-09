@@ -12,9 +12,11 @@ main:has(.review-layout) { max-width: 75rem; margin-block: 1rem; }
 :focus-visible { outline: .2rem solid Highlight; outline-offset: .2rem; }
 .review-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
 .review-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(12rem, 100%), 1fr)); gap: 1rem; }
-.review-grid article { min-width: 0; overflow-wrap: anywhere; }
+.review-grid article { position: relative; min-width: 0; overflow-wrap: anywhere; }
+.review-grid article label::after { content: ""; position: absolute; inset: 0; cursor: pointer; }
+.review-grid article a { position: relative; z-index: 1; display: inline-block; }
 .review-grid article p { margin-block: .25rem; }
 .review-grid img, .review-preview img { display: block; width: 100%; height: auto; }
-.review-grid img { aspect-ratio: 4 / 3; object-fit: cover; }
+.review-grid img { height: 10rem; object-fit: contain; }
 .review-preview { margin-inline: 0; }
 .review-preview img { max-height: 75vh; object-fit: contain; }

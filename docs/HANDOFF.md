@@ -84,3 +84,17 @@ The export progress page lets owners cancel queued or running jobs. The
 worker checks the persisted status between images. Cancellation removes both
 archive paths and uses the existing cancelled status. Exports retain their
 24-hour expiry and are swept every 30 minutes with the other expired data and before queueing a job.
+
+## Gallery and export failures (Refs #46)
+
+This branch changes the gallery tile, default export profile and export schema.
+
+Thumbnails keep their aspect ratio and the tile selects the photo. The preview
+link opens separately. The new default is 2560×1440 Fit. Migration r0006 stores
+asset UUIDs and fixed failure categories with each export. The export page and
+warning logs use those categories.
+
+`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest`
+passed with 67 files formatted, 51 source files type checked, 264 tests passed,
+one Chromium test deselected and one Starlette deprecation warning. The run
+used the cached environment and a local TestClient wakeup fixture.
