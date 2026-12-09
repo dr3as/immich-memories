@@ -46,13 +46,12 @@
       <div class="review-grid">
         {% for item in page.items %}
           <article>
-            <a href="{{ url(view, asset_id=item.id) }}" aria-label="Preview photo {{ loop.index }} from {{ item.date.date() }}">
-              <img src="/review/items/{{ item.id }}/thumbnail?size=thumbnail" alt="Photo from {{ item.date.date() }}" loading="lazy"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
-            </a>
+            <img src="/review/items/{{ item.id }}/thumbnail?size=thumbnail" alt="Photo from {{ item.date.date() }}" loading="lazy"{% if item.width and item.height %} width="{{ item.width }}" height="{{ item.height }}"{% endif %}>
             <p><time datetime="{{ item.date.isoformat() }}">{{ item.date.strftime("%b %d, %Y") }}</time></p>
             {% if item.names %}<p>{{ item.names | join(", ") }}</p>{% endif %}
             <input type="hidden" name="visible_id" value="{{ item.id }}">
             <label><input type="checkbox" name="selected_id" value="{{ item.id }}"{% if item.selected %} checked{% endif %}> Select photo {{ loop.index }}</label>
+            <a href="{{ url(view, asset_id=item.id) }}" aria-label="Preview photo {{ loop.index }} from {{ item.date.date() }}">Preview</a>
           </article>
         {% endfor %}
       </div>
@@ -92,7 +91,7 @@
     {% for id, profile in profiles %}
       <option value="{{ id }}">{{ profile.name }}</option>
     {% else %}
-      <option value="default">1920×1080 Fit</option>
+      <option value="default">2560×1440 Fit</option>
     {% endfor %}
     </select>
     <p>Save any checkbox changes before exporting.</p>

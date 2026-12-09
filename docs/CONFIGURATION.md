@@ -111,9 +111,9 @@ verification clears that pair's counter. The global ceiling of 60 admitted
 attempts per window still counts successes. These limits cover sign-in and
 self-service account changes, are per process and reset on restart.
 
-With Docker Compose port mapping, the app can see the Docker bridge gateway
-as the client IP even when the browser uses the host's loopback address.
-The anonymous loopback-only login banner then stays hidden. Change the
+Behind Docker’s published port, the app sees the Docker bridge gateway as the
+client IP even when the browser uses the host’s loopback address. The login
+page hides the default-password banner because the connection appears non-local. Change the
 initial admin password immediately after the first start.
 
 ## Manage application users

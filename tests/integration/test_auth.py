@@ -1958,9 +1958,15 @@ def test_export_profiles_and_metadata_are_per_user(
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("byte_limit", [2 * 1024**3, 100])
+@pytest.mark.parametrize(
+    ("byte_limit", "fail_one"), [(2 * 1024**3, False), (100, False), (2 * 1024**3, True)]
+)
 def test_export_zip_progress_and_owner_scope(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, byte_limit: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    byte_limit: int,
+    fail_one: bool,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     pytest.importorskip("PIL")
     from PIL import Image
@@ -1971,6 +1977,17 @@ def test_export_zip_progress_and_owner_scope(
     server.original = source.getvalue()
     server.assets = server.assets[:2]
     engine = create_database_engine(tmp_path)
+
+    failed_id = str(server.assets[0]["id"])
+    original = ImmichClient.download_original
+
+    async def download(client: ImmichClient, asset_id: UUID, *, edited: bool) -> bytes:
+        if str(asset_id) == failed_id:
+            return b"synthetic private invalid image"
+        return await original(client, asset_id, edited=edited)
+
+    if fail_one:
+        monkeypatch.setattr(ImmichClient, "download_original", download)
 
     async def run() -> None:
         async with _running(app) as owner, _client(app) as other:
@@ -2003,7 +2020,16 @@ def test_export_zip_progress_and_owner_scope(
                 _gallery_html(await owner.get(url + "/download"), 404)
                 assert not list((tmp_path / "exports").iterdir())
                 return
-            assert "2 of 2 processed" in job.text and "0 photos failed" in job.text
+            assert "2 of 2 processed" in job.text
+            if fail_one:
+                assert "1 photo failed" in job.text and "decode_failed" in job.text
+                assert f"Export asset {failed_id} failed: decode_failed" in caplog.text
+                assert "synthetic private invalid image" not in caplog.text + job.text
+                assert f'href="/review/items/{failed_id}"' in job.text
+                _gallery_html(await owner.get(f"/review/items/{failed_id}"))
+                assert failed_id not in (await other.get(url)).text
+            else:
+                assert "0 photos failed" in job.text
             download = await owner.get(url + "/download")
             assert download.status_code == 200
             _gallery_html(await other.get(url + "/download"), 404)
@@ -2017,11 +2043,13 @@ def test_export_zip_progress_and_owner_scope(
             )
             assert download.headers["cache-control"] == "private, no-store"
             with ZipFile(BytesIO(download.content)) as archive:
-                assert archive.namelist() == ["0001.jpg", "0002.jpg"]
+                assert archive.namelist() == (
+                    ["0001.jpg"] if fail_one else ["0001.jpg", "0002.jpg"]
+                )
                 for entry in archive.infolist():
                     assert entry.compress_type == ZIP_STORED
                     with Image.open(BytesIO(archive.read(entry))) as photo:
-                        assert photo.size == (1920, 1080)
+                        assert photo.size == (2560, 1440)
             with engine.begin() as db:
                 job_id = UUID(url.rsplit("/", 1)[-1])
                 db.execute(

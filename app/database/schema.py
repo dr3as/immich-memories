@@ -199,6 +199,23 @@ export_jobs = sa.Table(
     sa.Index("ix_export_jobs_expires_at", "expires_at"),
 )
 
+export_asset_failures = sa.Table(
+    "export_asset_failures",
+    metadata,
+    sa.Column(
+        "job_id",
+        CanonicalUUID(),
+        sa.ForeignKey("export_jobs.id", name="fk_export_asset_failures_job", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    sa.Column("asset_id", CanonicalUUID(), primary_key=True),
+    sa.Column("reason", sa.String, nullable=False),
+    sa.CheckConstraint(
+        "reason IN ('download_failed', 'too_large', 'pixel_limit', 'decode_failed')",
+        name="ck_export_asset_failures_reason",
+    ),
+)
+
 asset_hashes = sa.Table(
     "asset_hashes",
     metadata,

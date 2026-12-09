@@ -37,6 +37,12 @@ class ImageOptions:
 class ImageProcessingError(ValueError):
     """One source image cannot be exported."""
 
+    def __init__(
+        self, message: str, *, reason: Literal["pixel_limit", "decode_failed"] = "decode_failed"
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+
 
 @cache
 def _register_heif() -> None:
@@ -138,7 +144,9 @@ def process_jpeg(
         and options.height is not None
         and options.width * options.height > max_pixels
     ):
-        raise ImageProcessingError("Target resolution exceeds the pixel limit.")
+        raise ImageProcessingError(
+            "Target resolution exceeds the pixel limit.", reason="pixel_limit"
+        )
     with _IMAGE_LOCK, catch_warnings():
         _register_heif()
         prior = PillowImage.MAX_IMAGE_PIXELS
@@ -149,7 +157,9 @@ def process_jpeg(
                 BytesIO(content), formats=("JPEG", "PNG", "WEBP", "HEIF")
             ) as image:
                 if image.width * image.height > max_pixels:
-                    raise ImageProcessingError("Source image exceeds the pixel limit.")
+                    raise ImageProcessingError(
+                        "Source image exceeds the pixel limit.", reason="pixel_limit"
+                    )
                 if (
                     image.format == "JPEG"
                     and options.width is not None
@@ -174,7 +184,9 @@ def process_jpeg(
                 result.save(output, "JPEG", quality=options.quality, progressive=False, exif=exif)
                 return output.getvalue()
         except (PillowImage.DecompressionBombError, PillowImage.DecompressionBombWarning):
-            raise ImageProcessingError("Source image exceeds the pixel limit.") from None
+            raise ImageProcessingError(
+                "Source image exceeds the pixel limit.", reason="pixel_limit"
+            ) from None
         except ImageProcessingError:
             raise
         except (OSError, ValueError, TypeError, SyntaxError, KeyError, ImageCms.PyCMSError):

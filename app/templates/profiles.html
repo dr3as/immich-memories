@@ -3,10 +3,10 @@
 <label>Name <input name="name" required maxlength="100" value="{{ '' if creating else profile.name }}"></label>
 <label>Resolution
 <select name="resolution">
-  <option value="custom"{{ ' selected' if profile.width }}>Custom</option>
+  <option value="custom"{{ ' selected' if profile.width and (profile.width, profile.height) not in presets.values() }}>Custom</option>
   <option value="original"{{ ' selected' if not profile.width }}>Original resolution</option>
   {% for key, dimensions in presets.items() %}
-  <option value="{{ key }}">{{ dimensions[0] }}×{{ dimensions[1] }}</option>
+  <option value="{{ key }}"{{ ' selected' if dimensions == (profile.width, profile.height) }}>{{ dimensions[0] }}×{{ dimensions[1] }}</option>
   {% endfor %}
 </select></label>
 <label>Custom width <input type="number" name="width" min="1" max="10000" value="{{ profile.width or '' }}"></label>
