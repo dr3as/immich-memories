@@ -41,6 +41,7 @@ from app.services.review import (
     View,
     allows_thumbnail,
     delete_run,
+    get_run,
     list_runs,
     refresh_query,
     refresh_run,
@@ -242,8 +243,17 @@ def review_router(web: AuthWeb, settings: Settings, engine: Engine) -> APIRouter
             return await review_error(request, "Saved search not found.", 404)
         return RedirectResponse(f"/review?run_id={run_id}", status_code=303)
 
+    @router.get("/searches/{run_id}/delete")
+    async def confirm_delete(request: Request, run_id: UUID) -> Response:
+        run = await asyncio.to_thread(get_run, engine, web.session(request).account.id, run_id)
+        if run is None:
+            return await review_error(request, "Saved search not found.", 404)
+        return await web.account_page(request, "search_delete.html", {"run": run})
+
     @router.post("/searches/{run_id}/delete")
     async def delete(request: Request, run_id: UUID) -> Response:
+        if form_text(await read_form(request), "confirmed") != "yes":
+            return await review_error(request, "Confirm deletion before continuing.", 400)
         if not await asyncio.to_thread(delete_run, engine, web.session(request).account.id, run_id):
             return await review_error(request, "Saved search not found.", 404)
         return RedirectResponse("/searches", status_code=303)

@@ -14,6 +14,13 @@ from app.core.auth_web import AuthWeb, form_text, read_form
 from app.core.people_web import Immich
 from app.services.exports import ExportManager, ExportRequestError
 
+FAILURE_TEXT = {
+    "download_failed": "Could not be downloaded from Immich.",
+    "too_large": "The original file is larger than the download limit.",
+    "pixel_limit": "The image has more pixels than the configured limit.",
+    "decode_failed": "Could not be read as an image (often HEIC or a damaged file).",
+}
+
 
 class _ExportInput(BaseModel):
     run_id: UUID
@@ -60,7 +67,9 @@ def exports_router(web: AuthWeb, manager: ExportManager) -> APIRouter:
         job = await asyncio.to_thread(manager.info, web.session(request).account.id, job_id)
         if job is None:
             return await error(request, "Export not found.", 404)
-        return await web.account_page(request, "export.html", {"job": job})
+        return await web.account_page(
+            request, "export.html", {"job": job, "failure_text": FAILURE_TEXT}
+        )
 
     @router.post("/{job_id}/cancel")
     async def cancel(request: Request, job_id: UUID) -> Response:

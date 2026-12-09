@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Delete saved search · Immich Memories{% endblock %}
+{% block content %}
+<h1>Delete {{ run.name }}?</h1>
+<form method="post" action="/searches/{{ run.id }}/delete">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <button type="submit">Delete</button>
+</form>
+<p><a href="/review?run_id={{ run.id }}">Cancel</a></p>
+{% endblock %}

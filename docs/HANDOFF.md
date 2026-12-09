@@ -139,3 +139,19 @@ passed with 68 files formatted, 52 source files type checked, 270 tests
 passed in 61.87 seconds, one Chromium test deselected and one Starlette
 TestClient deprecation warning. The run used the cached environment and a
 local TestClient wakeup fixture.
+
+## Saved-search deletion and export failure text (Refs #52)
+
+This branch adds a saved-search lookup for the confirmation page and maps
+export failure codes to sentences in the export view.
+
+Deleting a saved search now opens an owner-scoped confirmation page. The
+Delete button posts with CSRF protection and Cancel returns to the review.
+The export page uses plain sentences for all persisted failure categories.
+The migration, stored codes, warning logs and CSP are unchanged.
+
+`uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run pytest`
+passed with 68 files formatted, 52 source files type checked, 271 tests
+passed in 60.78 seconds, one Chromium test deselected and one Starlette
+TestClient deprecation warning. The run used cached dependencies and a local
+TestClient wakeup fixture.
