@@ -40,4 +40,6 @@ project uses [Semantic Versioning](https://semver.org/).
 - Permanent per-user photo exclusions with restore.
 - Frame profiles, metadata preferences, and baseline JPEG ZIP exports with
   progress, private downloads and automatic expiry.
+- Export history with sizes and deletion, plus a progress bar and estimated ZIP
+  size for running exports.
 - Docker Compose quick start for the MVP.

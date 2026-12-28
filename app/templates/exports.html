@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Export history · Immich Memories{% endblock %}
+{% block content %}
+<h1>Export history</h1>
+<p><a href="/">Home</a> · <a href="/searches">Saved searches</a></p>
+{% if jobs %}
+<ul>
+{% for job in jobs %}
+  <li>
+    <a href="/exports/{{ job.id }}">{{ job.created_at.astimezone(tz).strftime("%b %d, %Y %H:%M") }}</a>{% if job.profile_name %} · {{ job.profile_name }}{% endif %}
+    <br>{{ job.status | capitalize }}, {{ job.exported }} of {{ job.total }} exported{% if job.failed %}, {{ job.failed }} failed{% endif %}{% if job.downloadable and job.output_bytes %}, {{ job.output_bytes | filesizeformat }}{% endif %}
+    {% if job.available %}<br><a href="/exports/{{ job.id }}/download">Download ZIP</a> · Expires {{ job.expires_at.astimezone(tz).strftime("%b %d, %Y %H:%M") }}{% elif job.downloadable %}<br>ZIP expired{% endif %}
+    {% if not job.active %}<br><a href="/exports/{{ job.id }}/delete">Delete</a>{% endif %}
+  </li>
+{% endfor %}
+</ul>
+{% else %}
+<p>You have no exports yet.</p>
+{% endif %}
+{% endblock %}

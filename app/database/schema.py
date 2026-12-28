@@ -180,6 +180,7 @@ export_jobs = sa.Table(
     sa.Column("failed", sa.Integer, nullable=False, server_default="0"),
     sa.Column("failure", sa.String),
     sa.Column("review_run_id", CanonicalUUID(), comment="Retained after search deletion"),
+    sa.Column("output_bytes", sa.Integer),
     sa.CheckConstraint(
         "total >= processed AND processed >= failed AND failed >= 0",
         name="ck_export_jobs_progress",

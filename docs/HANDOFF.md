@@ -3,15 +3,15 @@
 Update this file before handing work to another agent or the owner.
 No secrets or private user information.
 
-## Current status (2026-12-09)
+## Current status (2026-12-28)
 
-- `main` is at the merge of #53. All open PRs are merged, and the owner runs
+- `main` includes #65 and the December Dependabot updates. The owner runs
   `main` in Docker as a private test deployment.
 - `main` is protected. Merges need all six CI checks to pass: lint/types/tests,
   Playwright, Docker build, Gitleaks, dependency audit/SAST and Trivy. The rule
   also applies to admins. Force pushes and branch deletion are blocked. No
   review approval is required. Every change must go through a PR.
-- The database is at migration `0007_saved_searches`.
+- The database is at migration `0008_export_size` (#17).
 
 ## What the app does now
 
@@ -37,6 +37,9 @@ No secrets or private user information.
   preset. Exports never upscale. Each export records its source run ID, and
   the export snapshots its asset list at start. Owners can cancel queued or
   running jobs. ZIPs expire after 24 hours and are swept every 30 minutes.
+  `/exports` lists earlier exports until the owner deletes them (#17). The job
+  page shows a progress bar and an estimated size, and still updates by
+  reloading the page; HTMX was skipped by owner decision.
   Per-asset failures are stored as an asset ID plus a fixed category (r0006).
   They are shown as plain text with a preview link and logged at WARNING.
 - **Accounts.** Password changes and admin temporary passwords need a
@@ -47,7 +50,6 @@ No secrets or private user information.
 
 ## Open issues
 
-- #17: export history UI. Per-export failure details already exist.
 - #21: large-library and performance testing.
 - #22: supported Immich versions, partner visibility and face matching.
 - #18: CI/CD. Still missing: a release workflow (multi-arch GHCR images on
@@ -72,7 +74,7 @@ No secrets or private user information.
 ## Recommended next task
 
 The owner tests the deployed build and reports findings. Without findings,
-pick #17 or #21. Codex has no PyPI access, so regenerate `uv.lock` with
+pick #21. Codex has no PyPI access, so regenerate `uv.lock` with
 `uv lock` when a PR adds dependencies.
 
 ## Files currently being modified

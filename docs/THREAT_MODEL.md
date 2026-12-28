@@ -100,7 +100,7 @@ Method: asset-centric STRIDE over the data flows in [ARCHITECTURE.md](ARCHITECTU
 | Threat | Control | Test or CI check |
 |---|---|---|
 | Disk exhaustion | Per-export size cap, max concurrent jobs, max retained exports, free-space check before start | test_export_zip_progress_and_owner_scope (ZIP byte cap); Open gaps |
-| Stale private data | 24-hour export retention, cleanup on failure, startup sweep of interrupted exports and orphaned `.part` files | `test_export_restart_cleans_partial_and_marks_interrupted_job`; `test_export_zip_progress_and_owner_scope`; see #20 for cancellation and periodic expiry |
+| Stale private data | 24-hour retention of export ZIPs and failed-photo IDs (history rows stay until the owner deletes them), cleanup on failure, startup sweep of interrupted exports and orphaned `.part` files | `test_export_restart_cleans_partial_and_marks_interrupted_job`; `test_export_zip_progress_and_owner_scope`; `test_lifespan_sweeps_expired_export_but_keeps_history`; see #20 for cancellation |
 | Interference between jobs | Unique private paths per job UUID; atomic rename of finished ZIP | test_export_zip_progress_and_owner_scope (completed ZIP); Open gaps |
 | Other local users reading files | Files created with `0600`, directories `0700`, container runs as dedicated UID | test_private_files_and_pragmas_on_multiple_connections (database files); Open gaps |
 

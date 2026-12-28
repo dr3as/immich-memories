@@ -32,6 +32,7 @@ from app.core.exports_web import FAILURE_TEXT
 from app.database import create_database_engine, initialize_database
 from app.database.schema import (
     exclusions,
+    export_asset_failures,
     export_jobs,
     export_profiles,
     instance,
@@ -45,7 +46,7 @@ from app.database.schema import (
 from app.main import create_app
 from app.services.connection import ConnectionReport
 from app.services.discovery import DiscoveryQuery, DiscoveryResult
-from app.services.exports import ExportManager
+from app.services.exports import ExportInfo, ExportManager
 from app.services.identity import require_immich_identity
 from app.services.immich import _CONCURRENCY, ImmichClient, ImmichError, ImmichUnavailableError
 from app.services.review import MAX_SAVED_SEARCHES, list_runs, rename_run, store_run
@@ -248,6 +249,9 @@ _REVIEW = {
     ("POST", "/exports"),
     ("GET", "/exports/{job_id}"),
     ("GET", "/exports/{job_id}/download"),
+    ("GET", "/exports"),
+    ("GET", "/exports/{job_id}/delete"),
+    ("POST", "/exports/{job_id}/delete"),
     ("POST", "/exports/{job_id}/cancel"),
     ("GET", "/profiles"),
     ("POST", "/profiles"),
@@ -2410,13 +2414,44 @@ def test_export_zip_progress_and_owner_scope(
                 assert db.scalar(
                     sa.select(export_jobs.c.review_run_id).where(export_jobs.c.id == job_id)
                 ) == UUID(owner_run)
-                db.execute(
-                    export_jobs.update()
-                    .where(export_jobs.c.id == job_id)
-                    .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
-                )
-            assert (await owner.get(url + "/download")).status_code == 404
-            ExportManager(load_settings(data_dir=tmp_path), engine).cleanup()
+            archive_path = tmp_path / "exports" / f"{job_id}.zip"
+            history = await owner.get("/exports")
+            _gallery_html(history)
+            assert f'href="{url}/download"' in history.text
+            assert ("1 of 2 exported, 1 failed" if fail_one else "2 of 2 exported") in history.text
+            info = ExportManager(load_settings(data_dir=tmp_path), engine).info(1, job_id)
+            assert info is not None and info.output_bytes == archive_path.stat().st_size
+            theirs = await other.get("/exports")
+            assert "You have no exports yet." in theirs.text and url not in theirs.text
+            _gallery_html(await other.get(url + "/delete"), 404)
+            confirmed = {"csrf_token": _csrf(theirs), "confirmed": "yes"}
+            stolen = await other.post(url + "/delete", headers=_browser(theirs), data=confirmed)
+            assert stolen.status_code == 404
+            confirm = await owner.get(url + "/delete")
+            _gallery_html(confirm)
+            token = {"csrf_token": _csrf(confirm)}
+            for data, expected in (({"confirmed": "yes"}, 403), (token, 400)):
+                refused = await owner.post(url + "/delete", headers=_browser(confirm), data=data)
+                assert refused.status_code == expected
+            assert archive_path.is_file()
+            if not fail_one:
+                with engine.begin() as db:
+                    db.execute(
+                        export_jobs.update()
+                        .where(export_jobs.c.id == job_id)
+                        .values(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+                    )
+                assert (await owner.get(url + "/download")).status_code == 404
+                ExportManager(load_settings(data_dir=tmp_path), engine).cleanup()
+                assert not archive_path.exists()
+                assert "ZIP expired" in (await owner.get("/exports")).text
+                assert "The ZIP has expired" in (await owner.get(url)).text
+            removed = await owner.post(
+                url + "/delete", headers=_browser(confirm), data={**token, "confirmed": "yes"}
+            )
+            assert removed.status_code == 303 and removed.headers["location"] == "/exports"
+            _gallery_html(await owner.get(url), 404)
+            assert "You have no exports yet." in (await owner.get("/exports")).text
             assert not list((tmp_path / "exports").iterdir())
 
     try:
@@ -2463,7 +2498,16 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             await entered.wait()
             page = await owner.get(url)
             assert f'action="{url}/cancel"' in page.text
-            assert "Running." in page.text
+            assert "Running." in page.text and "<progress " in page.text
+            assert f"{url}/delete" not in page.text
+            assert (await owner.get(url + "/delete")).status_code == 409
+            assert (
+                await owner.post(
+                    url + "/delete",
+                    headers=_browser(page),
+                    data={"csrf_token": _csrf(page), "confirmed": "yes"},
+                )
+            ).status_code == 409
             assert (
                 await owner.post(
                     f"/searches/{owner_run}/delete",
@@ -2511,12 +2555,15 @@ def test_cancel_running_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     asyncio.run(run())
 
 
-def test_lifespan_sweeps_expired_export(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lifespan_sweeps_expired_export_but_keeps_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr("app.main._CLEANUP_INTERVAL", 0.01)
     app = _app(tmp_path)
     engine = create_database_engine(tmp_path)
     job_id = UUID(int=20)
     archive = tmp_path / "exports" / f"{job_id}.zip"
+    manager = ExportManager(load_settings(data_dir=tmp_path), engine)
 
     async def run() -> None:
         async with asyncio.timeout(5), _running(app):
@@ -2527,21 +2574,89 @@ def test_lifespan_sweeps_expired_export(tmp_path: Path, monkeypatch: pytest.Monk
                         created_by=1,
                         status="done",
                         settings_snapshot={},
+                        output_filename=archive.name,
                         expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                    )
+                )
+                db.execute(
+                    export_asset_failures.insert().values(
+                        job_id=job_id, asset_id=UUID(int=21), reason="decode_failed"
                     )
                 )
                 archive.write_bytes(b"synthetic archive")
             while True:
                 with engine.connect() as db:
-                    if db.scalar(sa.select(export_jobs.c.id)) is None:
+                    if db.scalar(sa.select(export_asset_failures.c.job_id)) is None:
                         break
                 await asyncio.sleep(0.01)
             assert not archive.exists()
+            job = manager.info(1, job_id)
+            assert job is not None and job.expired and not job.available
+            assert manager.history(1) == (job,)
+            assert manager.open_download(1, job_id) is None
 
     try:
         asyncio.run(run())
     finally:
         engine.dispose()
+
+
+def test_expired_active_export_is_marked_failed(tmp_path: Path) -> None:
+    _app(tmp_path)
+    engine = create_database_engine(tmp_path)
+    manager = ExportManager(load_settings(data_dir=tmp_path), engine)
+    job_id = UUID(int=22)
+    partial = manager.directory / f"{job_id}.part"
+    partial.write_bytes(b"synthetic partial")
+    try:
+        with engine.begin() as db:
+            db.execute(
+                export_jobs.insert().values(
+                    id=job_id,
+                    created_by=1,
+                    status="running",
+                    settings_snapshot={},
+                    expires_at=datetime.now(UTC) - timedelta(seconds=1),
+                )
+            )
+        manager.cleanup()
+        job = manager.info(1, job_id)
+        assert job is not None and job.status == "failed"
+        assert job.failure == "The export expired before it finished."
+        assert not partial.exists()
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("status", "processed", "failed", "output_bytes", "expected"),
+    [
+        ("running", 3, 1, 200, 900),
+        ("running", 0, 0, 0, None),
+        ("running", 2, 2, 0, None),
+        ("done", 10, 1, 900, None),
+    ],
+)
+def test_export_size_estimate(
+    status: str, processed: int, failed: int, output_bytes: int, expected: int | None
+) -> None:
+    now = datetime.now(UTC)
+    job = ExportInfo(
+        id=UUID(int=1),
+        status=status,
+        total=10,
+        processed=processed,
+        failed=failed,
+        failure=None,
+        review_run_id=None,
+        source_available=False,
+        created_at=now,
+        expires_at=now,
+        expired=False,
+        output_bytes=output_bytes,
+        profile_name=None,
+    )
+    assert job.estimated_bytes == expected
 
 
 def test_export_restart_cleans_partial_and_marks_interrupted_job(

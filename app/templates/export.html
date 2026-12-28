@@ -6,13 +6,17 @@
 {% block content %}
 <h1>Photo export</h1>
 {% if job and job.source_available %}
-<p><a href="/review?run_id={{ job.review_run_id }}">Back to review</a></p>
+<p><a href="/review?run_id={{ job.review_run_id }}">Back to review</a> · <a href="/exports">Export history</a></p>
 {% else %}
-<p><a href="/searches">Saved searches</a></p>
+<p><a href="/searches">Saved searches</a> · <a href="/exports">Export history</a></p>
 {% endif %}
 {% if job %}
 <p role="status">{{ job.status | capitalize }}. {{ job.processed }} of {{ job.total }} processed.</p>
 <p>{{ job.failed }} {{ 'photo' if job.failed == 1 else 'photos' }} failed.</p>
+{% if job.active %}
+<progress value="{{ job.processed }}" max="{{ job.total }}" aria-label="Photos processed"></progress>
+{% if job.estimated_bytes %}<p>Estimated ZIP size: {{ job.estimated_bytes | filesizeformat }}.</p>{% endif %}
+{% endif %}
 {% if job.asset_failures %}
 <ul>
 {% for failure in job.asset_failures %}
@@ -27,9 +31,12 @@
     <button type="submit">Cancel export</button>
 </form>
 {% endif %}
-{% if job.downloadable %}
-<p><a href="/exports/{{ job.id }}/download">Download ZIP</a></p>
-<p>Exports expire after 24 hours.</p>
+{% if job.available %}
+<p><a href="/exports/{{ job.id }}/download">Download ZIP</a>{% if job.output_bytes %} ({{ job.output_bytes | filesizeformat }}){% endif %}</p>
+<p>The ZIP expires {{ job.expires_at.astimezone(tz).strftime("%b %d, %Y %H:%M") }}.</p>
+{% elif job.downloadable %}
+<p>The ZIP has expired. Start a new export to download these photos again.</p>
 {% endif %}
+{% if not job.active %}<p><a href="/exports/{{ job.id }}/delete">Delete export</a></p>{% endif %}
 {% endif %}
 {% endblock %}

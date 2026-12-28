@@ -4,16 +4,16 @@ import asyncio
 import logging
 import os
 import stat
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from random import SystemRandom
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 from zipfile import ZIP_STORED, ZipFile
 
-from sqlalchemy import select
-from sqlalchemy.engine import Connection, Engine
+from sqlalchemy import Select, or_, select
+from sqlalchemy.engine import Connection, Engine, Row
 
 from app.config import Settings
 from app.database.schema import (
@@ -71,7 +71,12 @@ class ExportInfo:
     failure: str | None
     review_run_id: UUID | None
     source_available: bool
-    asset_failures: tuple[AssetFailure, ...]
+    created_at: datetime
+    expires_at: datetime | None
+    expired: bool
+    output_bytes: int | None
+    profile_name: str | None
+    asset_failures: tuple[AssetFailure, ...] = ()
 
     @property
     def active(self) -> bool:
@@ -80,6 +85,49 @@ class ExportInfo:
     @property
     def downloadable(self) -> bool:
         return self.status in _DOWNLOADABLE
+
+    @property
+    def available(self) -> bool:
+        return self.downloadable and not self.expired
+
+    @property
+    def exported(self) -> int:
+        return self.processed - self.failed
+
+    @property
+    def estimated_bytes(self) -> int | None:
+        """Project the final ZIP size from the photos written so far."""
+        if not self.active or not self.output_bytes or not self.exported:
+            return None
+        return self.output_bytes * (self.total - self.failed) // self.exported
+
+
+def _owned_jobs(user_id: int) -> Select[Any]:
+    return select(
+        export_jobs,
+        select(review_runs.c.id)
+        .where(review_runs.c.id == export_jobs.c.review_run_id, review_runs.c.user_id == user_id)
+        .exists()
+        .label("source_available"),
+    ).where(export_jobs.c.created_by == user_id)
+
+
+def _export_info(row: Row[Any], now: datetime) -> ExportInfo:
+    return ExportInfo(
+        id=row.id,
+        status=row.status,
+        total=row.total,
+        processed=row.processed,
+        failed=row.failed,
+        failure=row.failure,
+        review_run_id=row.review_run_id,
+        source_available=row.source_available,
+        created_at=row.created_at,
+        expires_at=row.expires_at,
+        expired=row.expires_at is None or row.expires_at <= now,
+        output_bytes=row.output_bytes,
+        profile_name=row.settings_snapshot.get("profile", {}).get("name"),
+    )
 
 
 def remove_user_exports(db: Connection, directory: Path, user_id: int) -> None:
@@ -233,12 +281,30 @@ class ExportManager:
         self.cleanup()
 
     def cleanup(self) -> None:
+        """Remove expired archives and failed-photo IDs, but keep the history entries."""
+        now = datetime.now(UTC)
         with self.engine.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
-            expired = export_jobs.c.expires_at <= datetime.now(UTC)
-            for job_id in db.scalars(select(export_jobs.c.id).where(expired)):
+            expired = export_jobs.c.expires_at <= now
+            active = export_jobs.c.status.in_(_ACTIVE)
+            unswept = or_(active, export_jobs.c.output_filename.is_not(None))
+            for job_id in db.scalars(select(export_jobs.c.id).where(expired, unswept)):
                 _remove_files(self.directory, job_id)
-            db.execute(export_jobs.delete().where(expired))
+            db.execute(
+                export_jobs.update()
+                .where(expired, active)
+                .values(
+                    status="failed",
+                    failure="The export expired before it finished.",
+                    finished_at=now,
+                )
+            )
+            db.execute(export_jobs.update().where(expired, unswept).values(output_filename=None))
+            db.execute(
+                export_asset_failures.delete().where(
+                    export_asset_failures.c.job_id.in_(select(export_jobs.c.id).where(expired))
+                )
+            )
 
     async def shutdown(self) -> None:
         await asyncio.gather(*self._pending, return_exceptions=True)
@@ -248,31 +314,14 @@ class ExportManager:
         await asyncio.gather(*tasks, return_exceptions=True)
 
     def info(self, user_id: int, job_id: UUID) -> ExportInfo | None:
+        now = datetime.now(UTC)
         with self.engine.connect() as db:
-            row = db.execute(
-                select(
-                    export_jobs.c.id,
-                    export_jobs.c.status,
-                    export_jobs.c.total,
-                    export_jobs.c.processed,
-                    export_jobs.c.failed,
-                    export_jobs.c.failure,
-                    export_jobs.c.review_run_id,
-                    select(review_runs.c.id)
-                    .where(
-                        review_runs.c.id == export_jobs.c.review_run_id,
-                        review_runs.c.user_id == user_id,
-                    )
-                    .exists()
-                    .label("source_available"),
-                ).where(
-                    export_jobs.c.id == job_id,
-                    export_jobs.c.created_by == user_id,
-                    export_jobs.c.expires_at > datetime.now(UTC),
-                )
-            ).first()
+            row = db.execute(_owned_jobs(user_id).where(export_jobs.c.id == job_id)).first()
             if row is None:
                 return None
+            job = _export_info(row, now)
+            if job.expired:
+                return job
             failures = tuple(
                 AssetFailure(asset_id, reason)
                 for asset_id, reason in db.execute(
@@ -281,27 +330,38 @@ class ExportManager:
                     .order_by(export_asset_failures.c.asset_id)
                 )
             )
-        return ExportInfo(
-            row.id,
-            row.status,
-            row.total,
-            row.processed,
-            row.failed,
-            row.failure,
-            row.review_run_id,
-            row.source_available,
-            failures,
-        )
+        return replace(job, asset_failures=failures)
+
+    def history(self, user_id: int) -> tuple[ExportInfo, ...]:
+        now = datetime.now(UTC)
+        newest_first = (export_jobs.c.created_at.desc(), export_jobs.c.id)
+        with self.engine.connect() as db:
+            rows = db.execute(_owned_jobs(user_id).order_by(*newest_first))
+            return tuple(_export_info(row, now) for row in rows)
+
+    def delete(self, user_id: int, job_id: UUID) -> bool:
+        """Delete a finished export and its archive. Active jobs must be cancelled first."""
+        with self.engine.begin() as db:
+            db.exec_driver_sql("BEGIN IMMEDIATE")
+            deleted = db.scalar(
+                export_jobs.delete()
+                .where(
+                    export_jobs.c.id == job_id,
+                    export_jobs.c.created_by == user_id,
+                    export_jobs.c.status.not_in(_ACTIVE),
+                )
+                .returning(export_jobs.c.id)
+            )
+            if deleted is None:
+                return False
+            _remove_files(self.directory, job_id)
+            return True
 
     def cancel(self, user_id: int, job_id: UUID) -> bool:
         with self.engine.begin() as db:
             db.exec_driver_sql("BEGIN IMMEDIATE")
             now = datetime.now(UTC)
-            owned = (
-                export_jobs.c.id == job_id,
-                export_jobs.c.created_by == user_id,
-                export_jobs.c.expires_at > now,
-            )
+            owned = (export_jobs.c.id == job_id, export_jobs.c.created_by == user_id)
             changed = db.scalar(
                 export_jobs.update()
                 .where(*owned, export_jobs.c.status.in_(_ACTIVE))
@@ -315,7 +375,7 @@ class ExportManager:
 
     def open_download(self, user_id: int, job_id: UUID) -> BinaryIO | None:
         info = self.info(user_id, job_id)
-        if info is None or not info.downloadable:
+        if info is None or not info.available:
             return None
         try:
             fd = os.open(
@@ -358,7 +418,12 @@ class ExportManager:
             raise
 
     def _progress(
-        self, job_id: UUID, processed: int, failed: int, asset_failure: AssetFailure | None
+        self,
+        job_id: UUID,
+        processed: int,
+        failed: int,
+        output_bytes: int,
+        asset_failure: AssetFailure | None,
     ) -> None:
         with self.engine.begin() as db:
             changed = db.scalar(
@@ -368,7 +433,7 @@ class ExportManager:
                     export_jobs.c.status == "running",
                     export_jobs.c.expires_at > datetime.now(UTC),
                 )
-                .values(processed=processed, failed=failed)
+                .values(processed=processed, failed=failed, output_bytes=output_bytes)
                 .returning(export_jobs.c.id)
             )
             if changed is None:
@@ -378,7 +443,7 @@ class ExportManager:
                     export_asset_failures.insert().values(job_id=job_id, **asdict(asset_failure))
                 )
 
-    def _finish(self, job_id: UUID) -> None:
+    def _finish(self, job_id: UUID, output_bytes: int) -> None:
         now = datetime.now(UTC)
         name = str(job_id) + ".zip"
         with self.engine.begin() as db:
@@ -390,7 +455,12 @@ class ExportManager:
                     export_jobs.c.status == "running",
                     export_jobs.c.expires_at > now,
                 )
-                .values(status="done", finished_at=now, output_filename=name)
+                .values(
+                    status="done",
+                    finished_at=now,
+                    output_filename=name,
+                    output_bytes=output_bytes,
+                )
                 .returning(export_jobs.c.id)
             )
             if changed is None:
@@ -411,11 +481,12 @@ class ExportManager:
             async with self._slots:
                 with self._begin(plan.id) as stream:
                     await require_immich_identity(client, self.engine)
-                    self._progress(plan.id, 0, 0, None)
+                    self._progress(plan.id, 0, 0, 0, None)
                     await self._write(client, plan, stream)
-                    if stream.tell() > self._limit:
+                    output_bytes = stream.tell()
+                    if output_bytes > self._limit:
                         raise _ByteLimitError
-                self._finish(plan.id)
+                self._finish(plan.id, output_bytes)
         except _StoppedError:
             _remove_files(self.directory, plan.id)
         except _ByteLimitError:
@@ -461,6 +532,6 @@ class ExportManager:
                 if asset_failure is not None:
                     failed += 1
                     _logger.warning("Export asset %s failed: %s", asset_id, asset_failure.reason)
-                self._progress(plan.id, processed, failed, asset_failure)
+                self._progress(plan.id, processed, failed, stream.tell(), asset_failure)
         if written == 0:
             raise ImageProcessingError("No selected photos could be exported.")
