@@ -57,6 +57,9 @@ No secrets or private user information.
 
 ## Open concerns
 
+- pip-audit ignores CVE-2026-137940 (Pillow `ImageMath` crash, not reachable in
+  the app) in `security.yml`, because no fixed release exists yet. Review by
+  2027-01-28. Remove the ignore when a fixed Pillow is locked.
 - HEIC/HEIF export in the container image is not verified. HEIC is a
   suspected cause of `decode_failed`. Check the failure categories after real
   exports.
