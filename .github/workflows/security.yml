@@ -40,7 +40,11 @@ jobs:
           python-version: "3.13"
       - run: uv sync --frozen
       - name: pip-audit (known vulnerabilities)
-        run: uv run pip-audit --strict
+        # CVE-2026-137940 (Pillow <= 13.0.0, moderate): crash in ImageMath integer
+        # division. No fixed release exists yet. Not reachable here: the app does not
+        # use ImageMath and only opens JPEG, PNG, WebP and HEIF (app/services/imaging.py).
+        # Reviewer: dr3as. Review by 2027-01-28; remove once a fixed Pillow is locked.
+        run: uv run pip-audit --strict --ignore-vuln CVE-2026-137940
       - name: Bandit (static analysis)
         run: uv run bandit -r app
 
