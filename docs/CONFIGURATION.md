@@ -226,7 +226,10 @@ before loading the full image into memory. Original-resolution exports still
 decode the full source within the pixel limit.
 
 Archives are private files under `IMMICH_MEMORIES_DATA_DIR/exports/` and expire
-24 hours after the job is created. The job page reports failed photos by count.
+24 hours after the job is created. The job page shows progress, an estimated
+size and any failed photos. `/exports` lists earlier exports. An entry stays
+there until its owner deletes it, but the ZIP and the IDs of failed photos are
+removed on expiry.
 The process runs one conversion job at a time. Restarting the app marks queued
 or interrupted work as failed. For a constrained host, lower the pixel limit
 and ZIP byte limit in `.env` before starting Compose.

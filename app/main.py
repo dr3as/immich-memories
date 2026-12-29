@@ -157,7 +157,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     web.install(app)
     app.include_router(admin_router(web, exports.directory))
-    app.include_router(exports_router(web, exports))
+    app.include_router(exports_router(web, exports, settings.tzinfo))
     app.include_router(people_router(web, engine))
     app.include_router(profiles_router(web, engine))
     app.include_router(review_router(web, settings, engine))

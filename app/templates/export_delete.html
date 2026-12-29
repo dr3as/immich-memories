@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}Delete export · Immich Memories{% endblock %}
+{% block content %}
+<h1>Delete export from {{ job.created_at.astimezone(tz).strftime("%b %d, %Y %H:%M") }}?</h1>
+<p>This removes the history entry and its ZIP. Photos in Immich are not affected.</p>
+<form method="post" action="/exports/{{ job.id }}/delete">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="confirmed" value="yes">
+  <button type="submit">Delete</button>
+</form>
+<p><a href="/exports/{{ job.id }}">Cancel</a></p>
+{% endblock %}

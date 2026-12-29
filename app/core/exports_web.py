@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Iterator
+from datetime import tzinfo
 from typing import BinaryIO
 from uuid import UUID
 
@@ -33,11 +34,16 @@ def _chunks(stream: BinaryIO) -> Iterator[bytes]:
             yield data
 
 
-def exports_router(web: AuthWeb, manager: ExportManager) -> APIRouter:
+def exports_router(web: AuthWeb, manager: ExportManager, tz: tzinfo) -> APIRouter:
     router = APIRouter(prefix="/exports")
 
     async def error(request: Request, message: str, status: int) -> Response:
         return await web.account_page(request, "export.html", {"error": message}, status=status)
+
+    @router.get("")
+    async def history(request: Request) -> Response:
+        jobs = await asyncio.to_thread(manager.history, web.session(request).account.id)
+        return await web.account_page(request, "exports.html", {"jobs": jobs, "tz": tz})
 
     @router.post("")
     async def create(request: Request, client: Immich) -> Response:
@@ -68,7 +74,7 @@ def exports_router(web: AuthWeb, manager: ExportManager) -> APIRouter:
         if job is None:
             return await error(request, "Export not found.", 404)
         return await web.account_page(
-            request, "export.html", {"job": job, "failure_text": FAILURE_TEXT}
+            request, "export.html", {"job": job, "failure_text": FAILURE_TEXT, "tz": tz}
         )
 
     @router.post("/{job_id}/cancel")
@@ -76,6 +82,26 @@ def exports_router(web: AuthWeb, manager: ExportManager) -> APIRouter:
         if not await asyncio.to_thread(manager.cancel, web.session(request).account.id, job_id):
             return await error(request, "Export not found.", 404)
         return RedirectResponse(f"/exports/{job_id}", status_code=303)
+
+    @router.get("/{job_id}/delete")
+    async def confirm_delete(request: Request, job_id: UUID) -> Response:
+        job = await asyncio.to_thread(manager.info, web.session(request).account.id, job_id)
+        if job is None:
+            return await error(request, "Export not found.", 404)
+        if job.active:
+            return await error(request, "Cancel this export before deleting it.", 409)
+        return await web.account_page(request, "export_delete.html", {"job": job, "tz": tz})
+
+    @router.post("/{job_id}/delete")
+    async def delete(request: Request, job_id: UUID) -> Response:
+        if form_text(await read_form(request), "confirmed") != "yes":
+            return await error(request, "Confirm deletion before continuing.", 400)
+        user_id = web.session(request).account.id
+        if not await asyncio.to_thread(manager.delete, user_id, job_id):
+            if await asyncio.to_thread(manager.info, user_id, job_id) is not None:
+                return await error(request, "Cancel this export before deleting it.", 409)
+            return await error(request, "Export not found.", 404)
+        return RedirectResponse("/exports", status_code=303)
 
     @router.get("/{job_id}/download")
     async def download(request: Request, job_id: UUID) -> Response:

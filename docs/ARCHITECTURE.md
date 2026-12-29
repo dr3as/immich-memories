@@ -94,7 +94,7 @@ waiters. Shutdown cancels outstanding refreshes before closing the client.
 | `settings` | One row per user with typed metadata flags (capture date/time, camera, GPS) and the edited-source default |
 | `exclusions` | User ID and asset UUID, UTC creation time and optional reason |
 | `export_profiles` | User ID, name unique within that user, dimensions, JPEG quality, resize mode, background, maximum photos, ordering and edited/original choice |
-| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, progress counters, snapshot of export choices and output basename |
+| `export_jobs` | Job UUID, owner FK, status, UTC timestamps, progress counters, output size, snapshot of export choices and output basename; kept as history until the owner deletes it |
 | `asset_hashes` | Shared cache of asset UUID, Immich checksum, perceptual hash and UTC computation time |
 | `sessions` | Hashed session ID, user FK, expiry timestamps, CSRF token and password-change restriction |
 | `users` | ID, display username, unique normalized username key, password hash, role, password-change flag and UTC timestamps |

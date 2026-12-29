@@ -334,3 +334,14 @@ database edits that introduce default credentials require a restart to detect.
 - **Trade-offs:** Saved searches retain photo metadata longer. Owners can
   remove a saved search directly, and deleting an account removes all its
   searches. Database backups can retain earlier copies.
+
+## ADR-0022 – Keep export history until the owner deletes it
+
+- **Status:** Accepted (owner decision, 2026-12-28)
+- **Decision:** Keep the export job row (status, counts, size, dates and export
+  choices) until its owner deletes it or the account is removed. The ZIP and
+  the IDs of failed photos are still removed 24 hours after the job is created.
+- **Progress:** Keep reloading the job page while an export runs. HTMX polling
+  is not added, so the app still ships no JavaScript.
+- **Trade-offs:** Export metadata is stored longer and the list has no size
+  limit. Database backups can retain deleted entries.
